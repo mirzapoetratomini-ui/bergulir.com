@@ -5,6 +5,14 @@ import crypto from 'crypto';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
 import { createServer as createViteServer } from 'vite';
+import { simpleTextToCleanHtml } from './src/lib/articleFormat.ts';
+import {
+  DEFAULT_AUTO_SCRAPER_PRESET_IDS,
+  SCRAPER_PRESETS,
+  fetchRssFeed,
+  sanitizePublicHttpUrl,
+  scrapeArticleUrl,
+} from './scraper.ts';
 
 dotenv.config();
 
@@ -44,6 +52,7 @@ interface ArticleRecord {
   tags: TaxonomyItem[];
   featuredImage: string;
   imageCaption?: string;
+  imageFrame?: boolean;
   originalUrl?: string;
   readTimeMinutes: number;
   wordCount: number;
@@ -131,6 +140,31 @@ const DEFAULT_AD_SETTINGS: AdNetworkSettingsRecord = {
   adsTxt: '# Tambahkan baris verifikasi Google AdSense atau jaringan iklan lain di sini.\n# Contoh:\n# google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0\n',
 };
 
+interface ShareSettingsRecord {
+  headerText: string;
+  template: string;
+  ctaText: string;
+  footerText: string;
+  defaultHashtags: string;
+  includeExcerpt: boolean;
+  includeSource: boolean;
+  includeHashtags: boolean;
+  excerptMaxLength: number;
+}
+
+const DEFAULT_SHARE_SETTINGS: ShareSettingsRecord = {
+  headerText: '🔴 *BERITA TERKINI | BERGULIR.COM*',
+  template:
+    '{header}\n\n*{title}*\n\n{excerpt}\n\n🏷️ Rubrik: {category}{source_line}\n{cta}\n{url}\n\n{hashtags}\n_{footer}_',
+  ctaText: '👉 Baca selengkapnya di:',
+  footerText: 'Bergulir.com — Fakta yang Terus Bergulir',
+  defaultHashtags: '#BergulirCom #SulawesiTengah #BeritaTerkini',
+  includeExcerpt: true,
+  includeSource: true,
+  includeHashtags: true,
+  excerptMaxLength: 160,
+};
+
 const ADSENSE_CLIENT_RE = /^ca-pub-\d{10,20}$/;
 const ADSENSE_SLOT_RE = /^\d{5,20}$/;
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
@@ -205,6 +239,33 @@ interface TipRecord {
   createdAt: string;
 }
 
+interface ScraperAutoConfigRecord {
+  enabled: boolean;
+  intervalMinutes: number;
+  maxPerFeedPerRun: number;
+  autoPublish: boolean;
+  autoFrame: boolean;
+  presetIds: string[];
+  lastRunAt?: string;
+  lastRunStatus?: 'idle' | 'running' | 'ok' | 'error';
+  lastRunSummary?: string;
+  totalAutoImported: number;
+}
+
+const DEFAULT_SCRAPER_AUTO_CONFIG: ScraperAutoConfigRecord = {
+  enabled: true,
+  intervalMinutes: 15,
+  maxPerFeedPerRun: 2,
+  autoPublish: true,
+  autoFrame: true,
+  presetIds: DEFAULT_AUTO_SCRAPER_PRESET_IDS.slice(),
+  lastRunStatus: 'idle',
+  lastRunSummary: 'Menunggu jadwal pemindaian otomatis pertama.',
+  totalAutoImported: 0,
+};
+
+const VALID_PRESET_ID_SET = new Set(SCRAPER_PRESETS.map((p) => p.id));
+
 interface DatabaseSchema {
   meta: {
     siteName: string;
@@ -218,6 +279,8 @@ interface DatabaseSchema {
     lastSyncedAt: string;
     paywallEnabled?: boolean;
     adSettings?: AdNetworkSettingsRecord;
+    shareSettings?: ShareSettingsRecord;
+    scraperAuto?: ScraperAutoConfigRecord;
   };
   posts: ArticleRecord[];
   categories: TaxonomyItem[];
@@ -496,34 +559,215 @@ function loadDatabase(): DatabaseSchema {
   if (!Array.isArray(parsed.ads)) parsed.ads = [];
   if (!Array.isArray(parsed.adminUsers)) parsed.adminUsers = [];
   if (!Array.isArray(parsed.auditLogs)) parsed.auditLogs = [];
+  const SLOT_DEFAULT_PRICES: Record<string, string> = {
+    header_leaderboard: 'Rp 150.000 / bulan',
+    sticky_bottom: 'Rp 125.000 / bulan',
+    in_feed_banner: 'Rp 100.000 / bulan',
+    in_article_top: 'Rp 100.000 / bulan',
+    sidebar_mpu: 'Rp 75.000 / bulan',
+    in_article_mid: 'Rp 75.000 / bulan',
+    footer_banner: 'Rp 60.000 / bulan',
+  };
+  const LEGACY_DEFAULT_PRICES = new Set([
+    'Rp 3.500.000 / bulan',
+    'Rp 1.750.000 / bulan',
+    'Rp 2.250.000 / bulan',
+    'Rp 2.500.000 / bulan',
+    'Rp 2.500.000 / tayang',
+    'Rp 150.000 / bulan',
+  ]);
   // Normalize existing ad slots with default rate-card specs
-  parsed.ads = parsed.ads.map((ad) => ({
-    ...ad,
-    sizeLabel:
-      ad.sizeLabel ||
-      (ad.slot === 'header_leaderboard'
-        ? '970 × 120 px (Desktop) / 320 × 100 px (Mobile)'
-        : ad.slot === 'sidebar_mpu'
-        ? '300 × 250 px'
-        : ad.slot === 'in_feed_banner'
-        ? '728 × 90 px'
-        : 'Responsif 16:9'),
-    priceLabel:
-      ad.priceLabel ||
-      (ad.slot === 'header_leaderboard'
-        ? 'Rp 3.500.000 / bulan'
-        : ad.slot === 'sidebar_mpu'
-        ? 'Rp 1.750.000 / bulan'
-        : 'Rp 2.250.000 / bulan'),
-    adType: normalizeAdType(ad.adType),
-    impressions: ad.impressions ?? 0,
-    clicks: ad.clicks ?? 0,
-  }));
+  let adPricesUpdated = false;
+  parsed.ads = parsed.ads.map((ad) => {
+    const slotPrice = SLOT_DEFAULT_PRICES[ad.slot] || 'Rp 100.000 / bulan';
+    const nextPrice = !ad.priceLabel || LEGACY_DEFAULT_PRICES.has(ad.priceLabel.trim())
+      ? slotPrice
+      : ad.priceLabel;
+    if (nextPrice !== ad.priceLabel) adPricesUpdated = true;
+    return {
+      ...ad,
+      sizeLabel:
+        ad.sizeLabel ||
+        (ad.slot === 'header_leaderboard'
+          ? '970 × 120 px (Desktop) / 320 × 100 px (Mobile)'
+          : ad.slot === 'sidebar_mpu'
+          ? '300 × 250 px'
+          : ad.slot === 'in_feed_banner'
+          ? '728 × 90 px'
+          : 'Responsif 16:9'),
+      priceLabel: nextPrice,
+      adType: normalizeAdType(ad.adType),
+      impressions: ad.impressions ?? 0,
+      clicks: ad.clicks ?? 0,
+    };
+  });
   if (parsed.meta.paywallEnabled === undefined) parsed.meta.paywallEnabled = true;
   parsed.meta.adSettings = {
     ...DEFAULT_AD_SETTINGS,
     ...(parsed.meta.adSettings || {}),
   };
+  const rawShare = parsed.meta.shareSettings;
+  parsed.meta.shareSettings = {
+    ...DEFAULT_SHARE_SETTINGS,
+    ...(rawShare || {}),
+    excerptMaxLength: Math.min(
+      320,
+      Math.max(60, Number(rawShare?.excerptMaxLength ?? DEFAULT_SHARE_SETTINGS.excerptMaxLength) || 160)
+    ),
+  };
+
+  let schemaSeeded = false;
+  const rawAuto = parsed.meta.scraperAuto;
+  const normalizedPresetIds = Array.isArray(rawAuto?.presetIds)
+    ? rawAuto.presetIds.filter((id) => typeof id === 'string' && VALID_PRESET_ID_SET.has(id))
+    : [];
+  const nextScraperAuto: ScraperAutoConfigRecord = {
+    ...DEFAULT_SCRAPER_AUTO_CONFIG,
+    ...(rawAuto || {}),
+    intervalMinutes: Math.min(120, Math.max(5, Number(rawAuto?.intervalMinutes ?? DEFAULT_SCRAPER_AUTO_CONFIG.intervalMinutes) || 15)),
+    maxPerFeedPerRun: Math.min(5, Math.max(1, Number(rawAuto?.maxPerFeedPerRun ?? DEFAULT_SCRAPER_AUTO_CONFIG.maxPerFeedPerRun) || 2)),
+    presetIds: normalizedPresetIds.length > 0 ? normalizedPresetIds : DEFAULT_AUTO_SCRAPER_PRESET_IDS.slice(),
+    totalAutoImported: Number(rawAuto?.totalAutoImported || 0),
+  };
+  if (!rawAuto) schemaSeeded = true;
+  parsed.meta.scraperAuto = nextScraperAuto;
+
+  // Ensure dedicated national/global categories exist for automatic curation
+  if (!Array.isArray(parsed.categories)) parsed.categories = [];
+  const requiredCategories = [
+    {
+      name: 'Nasional',
+      slug: 'nasional',
+      description: 'Berita nasional penting yang berdampak bagi masyarakat Sulawesi Tengah.',
+    },
+    {
+      name: 'Dunia',
+      slug: 'dunia',
+      description: 'Berita internasional, diplomasi, dan dinamika geopolitik dunia terkini.',
+    },
+    {
+      name: 'Teknologi',
+      slug: 'teknologi',
+      description: 'Inovasi teknologi, kecerdasan buatan, gawai, internet, dan transformasi digital.',
+    },
+  ];
+  for (const reqCat of requiredCategories) {
+    if (!parsed.categories.some((c) => c.slug === reqCat.slug)) {
+      const nextId = parsed.categories.reduce((m, c) => Math.max(m, Number(c.id || 0)), 112) + 1;
+      parsed.categories.push({
+        id: nextId,
+        name: reqCat.name,
+        slug: reqCat.slug,
+        description: reqCat.description,
+        count: 0,
+      });
+      schemaSeeded = true;
+    }
+  }
+
+  // Replace leftover demo template pages (e.g. wpberita / Liputan6) and incomplete guidelines with official Bergulir.com pages
+  const nowIso = new Date().toISOString();
+  const officialPages: Record<string, { id: string; title: string; content: string; shouldReplace: (p?: StaticPageRecord) => boolean }> = {
+    'pedoman-media-siber': {
+      id: '38',
+      title: 'Pedoman Media Siber',
+      shouldReplace: (p) => !p || (p.content || '').length < 1500,
+      content: `<p>Kemerdekaan berpendapat, kemerdekaan berekspresi, dan kemerdekaan pers adalah hak asasi manusia yang dilindungi Pancasila, Undang-Undang Dasar 1945, dan Deklarasi Universal Hak Asasi Manusia PBB. Keberadaan media siber <strong>Bergulir.com</strong> di Indonesia merupakan bagian dari kemerdekaan berpendapat dan kemerdekaan pers yang dilaksanakan secara bertanggung jawab sesuai Undang-Undang Nomor 40 Tahun 1999 tentang Pers dan Kode Etik Jurnalistik.</p>
+<h2>1. Ruang Lingkup</h2>
+<p>Media siber adalah segala bentuk media yang menggunakan wahana internet dan melaksanakan kegiatan jurnalistik serta memenuhi persyaratan Undang-Undang Pers dan Standar Perusahaan Pers yang ditetapkan Dewan Pers. Isi Buatan Pengguna (<em>User Generated Content</em>) mencakup komentar pembaca, tulisan opini, dan kiriman informasi masyarakat.</p>
+<h2>2. Verifikasi dan Keberimbangan Berita</h2>
+<p>Pada prinsipnya setiap berita wajib melalui verifikasi. Berita yang dapat merugikan pihak lain memerlukan verifikasi pada berita yang sama untuk memenuhi prinsip akurasi dan keberimbangan. Pengecualian verifikasi hanya berlaku untuk informasi yang benar-benar mendesak bagi kepentingan publik dengan menyebutkan secara jelas bahwa berita tersebut masih memerlukan verifikasi lebih lanjut.</p>
+<h2>3. Isi Buatan Pengguna (User Generated Content)</h2>
+<p>Bergulir.com mencantumkan syarat dan ketentuan bagi pembaca yang menyampaikan komentar atau kiriman berita agar tidak memuat isi bohong, fitnah, sadis, cabul, ujaran kebencian, SARA, atau melanggar hak cipta. Redaksi berhak menyunting atau menghapus konten buatan pengguna yang melanggar ketentuan tersebut.</p>
+<h2>4. Ralat, Koreksi, dan Hak Jawab</h2>
+<p>Ralat, koreksi, dan hak jawab mengacu pada Undang-Undang Pers, Kode Etik Jurnalistik, dan Pedoman Hak Jawab Dewan Pers. Ralat dan koreksi wajib ditautkan pada berita yang diralat disertai waktu pemutakhiran data. Permohonan hak jawab dapat dikirimkan ke <strong>redaksibergulircom@gmail.com</strong>.</p>
+<h2>5. Pencabutan Berita</h2>
+<p>Berita yang sudah dipublikasikan tidak dapat dicabut karena alasan penyensoran dari pihak luar redaksi, kecuali terkait masalah SARA, kesusilaan, masa depan anak, pengalaman traumatik korban, atau pertimbangan khusus lain dari Dewan Pers, disertai penjelasan terbuka mengenai alasan pencabutan.</p>
+<h2>6. Iklan</h2>
+<p>Bergulir.com membedakan secara tegas antara produk berita dan iklan (advertorial/konten berbayar). Setiap materi iklan atau kerja sama komersial diberi label penanda yang jelas.</p>
+<h2>7. Hak Cipta</h2>
+<p>Redaksi menghormati hak cipta sebagaimana diatur dalam peraturan perundang-undangan. Berita kurasi atau rilis resmi wajib mencantumkan sumber asli secara jelas.</p>`,
+    },
+    'kode-etik': {
+      id: '36',
+      title: 'Kode Etik Jurnalistik',
+      shouldReplace: (p) => !p || (p.content || '').length < 1500,
+      content: `<p>Kemerdekaan berpendapat, berekspresi, dan pers adalah hak asasi manusia yang dilindungi Pancasila, Undang-Undang Dasar 1945, dan Deklarasi Universal Hak Asasi Manusia PBB. Dalam menjalankan tugas jurnalistik, seluruh wartawan dan redaksi <strong>Bergulir.com</strong> berpegang teguh pada <strong>Kode Etik Jurnalistik (KEJ)</strong> yang ditetapkan Dewan Pers:</p>
+<ol>
+  <li><strong>Independen dan Berimbang:</strong> Wartawan Indonesia bersikap independen, menghasilkan berita yang akurat, berimbang, dan tidak beritikad buruk.</li>
+  <li><strong>Profesionalisme:</strong> Wartawan menempuh cara-cara yang profesional dalam melaksanakan tugas jurnalistik, termasuk menunjukkan identitas diri kepada narasumber dan menghormati hak privasi.</li>
+  <li><strong>Uji Informasi:</strong> Wartawan selalu menguji informasi, memberitakan secara berimbang, tidak mencampurkan fakta dan opini yang menghakimi, serta menerapkan asas praduga tak bersalah.</li>
+  <li><strong>Anti-Plagiarisme dan Hoaks:</strong> Wartawan tidak membuat berita bohong, fitnah, sadis, dan cabul.</li>
+  <li><strong>Perlindungan Identitas Korban dan Anak:</strong> Wartawan tidak menyebutkan dan menyiarkan identitas korban kejahatan susila serta tidak menyebutkan identitas anak yang menjadi pelaku kejahatan.</li>
+  <li><strong>Integritas Profesi:</strong> Wartawan tidak menyalahgunakan profesi dan tidak menerima suap.</li>
+  <li><strong>Hak Tolak dan Embargo:</strong> Wartawan memiliki hak tolak untuk melindungi narasumber yang tidak bersedia diketahui identitasnya, menghargai ketentuan embargo, informasi latar belakang, dan off the record.</li>
+  <li><strong>Anti-Diskriminasi:</strong> Wartawan tidak menulis atau menyiarkan berita berdasarkan prasangka atau diskriminasi atas dasar suku, ras, warna kulit, agama, jenis kelamin, dan bahasa.</li>
+  <li><strong>Penghormatan Privasi:</strong> Wartawan menghormati hak narasumber tentang kehidupan pribadinya, kecuali untuk kepentingan publik.</li>
+  <li><strong>Ralat dan Hak Jawab:</strong> Wartawan segera mencabut, meralat, dan memperbaiki berita yang keliru serta tidak akurat disertai permintaan maaf kepada pembaca, pendengar, atau pemirsa.</li>
+  <li><strong>Pelayanan Hak Jawab:</strong> Wartawan melayani hak jawab dan hak koreksi secara proporsional.</li>
+</ol>
+<p>Pengaduan terkait pelanggaran kode etik atau permintaan hak jawab dapat disampaikan melalui email resmi redaksi: <strong>redaksibergulircom@gmail.com</strong>.</p>`,
+    },
+    'privacy-policy-2': {
+      id: '213',
+      title: 'Privacy Policy',
+      shouldReplace: (p) => !p || /wpberita|demo\.idtheme/i.test(p.content || ''),
+      content: `<p>Kebijakan Privasi (<em>Privacy Policy</em>) ini menjelaskan bagaimana <strong>Bergulir.com</strong> mengumpulkan, menggunakan, menyimpan, dan melindungi informasi pribadi pengunjung ketika mengakses situs web dan layanan digital kami.</p>
+<h2>1. Informasi yang Kami Kumpulkan</h2>
+<ul>
+  <li><strong>Data yang diberikan secara sukarela:</strong> Nama, alamat email, nomor kontak, atau pesan saat Anda mengirim komentar artikel, berlangganan newsletter, mengirim informasi berita/hak jawab, atau mengajukan pemesanan iklan.</li>
+  <li><strong>Data teknis &amp; preferensi browser:</strong> Preferensi tampilan (mode terang/gelap), daftar artikel tersimpan, riwayat baca lokal, serta status partisipasi jajak pendapat yang disimpan di perangkat Anda (<em>localStorage</em>).</li>
+  <li><strong>Data kunjungan anonim:</strong> Informasi jumlah tayangan halaman dan statistik agregat pembaca guna meningkatkan kualitas konten redaksi.</li>
+</ul>
+<h2>2. Penggunaan Informasi</h2>
+<p>Informasi yang dikumpulkan digunakan untuk menyajikan berita dan layanan pembaca secara optimal, memoderasi komentar, menindaklanjuti kiriman berita atau hak jawab, mengirimkan newsletter bagi pelanggan terdaftar, serta menangani komunikasi kerja sama dan pemasangan iklan.</p>
+<h2>3. Cookie dan Layanan Pihak Ketiga</h2>
+<p>Bergulir.com dapat menggunakan cookie serta layanan pihak ketiga (seperti analitik trafik atau jaringan periklanan resmi seperti Google AdSense apabila diaktifkan) untuk menayangkan iklan yang relevan dan menjaga performa situs. Pengunjung dapat mengatur atau menonaktifkan cookie melalui pengaturan peramban masing-masing.</p>
+<h2>4. Keamanan dan Perlindungan Data</h2>
+<p>Kami menerapkan langkah pengamanan teknis dan operasional untuk melindungi data dari akses tidak sah, penyalahgunaan, maupun kebocoran. Kami tidak menjual atau menyewakan data pribadi pembaca kepada pihak ketiga.</p>
+<h2>5. Tautan ke Situs Eksternal</h2>
+<p>Artikel tertentu dapat memuat tautan ke sumber resmi atau media lain. Bergulir.com tidak bertanggung jawab atas kebijakan privasi atau konten yang berada pada situs eksternal tersebut.</p>
+<h2>6. Perubahan Kebijakan &amp; Kontak</h2>
+<p>Kebijakan ini dapat diperbarui sewaktu-waktu sesuai perkembangan layanan dan regulasi yang berlaku. Pertanyaan terkait data pribadi dapat dikirim ke <strong>redaksibergulircom@gmail.com</strong>.</p>`,
+    },
+    disclaimer: {
+      id: '2',
+      title: 'Disclaimer',
+      shouldReplace: (p) => !p || /Liputan6\.com/i.test(p.content || ''),
+      content: `<p>Informasi yang dimuat di <strong>Bergulir.com</strong> disediakan untuk tujuan informasi dan kepentingan publik. Redaksi senantiasa berupaya menyajikan berita secara akurat, cepat, berimbang, dan terverifikasi sesuai standar jurnalistik yang berlaku.</p>
+<h2>1. Akurasi dan Pembaruan Informasi</h2>
+<p>Meskipun redaksi berusaha menjaga ketepatan dan kemutakhiran informasi, perkembangan situasi di lapangan dapat berubah sewaktu-waktu. Apabila ditemukan kekeliruan data, pembaca dipersilakan menyampaikan koreksi atau hak jawab kepada redaksi untuk segera ditindaklanjuti.</p>
+<h2>2. Tanggung Jawab Opini dan Komentar</h2>
+<p>Seluruh opini, kiriman pembaca, dan komentar yang tayang merupakan tanggung jawab masing-masing penulis dan tidak selalu mencerminkan pandangan resmi redaksi Bergulir.com. Redaksi berhak menyunting atau menghapus materi yang melanggar hukum, SARA, atau norma kesusilaan.</p>
+<h2>3. Berita Kurasi dan Tautan Eksternal</h2>
+<p>Beberapa berita nasional atau referensi dapat merujuk atau mencantumkan tautan ke situs media dan instansi eksternal sebagai sumber asli. Bergulir.com mencantumkan sumber tersebut secara terbuka dan tidak mengendalikan perubahan konten pada situs pihak ketiga.</p>
+<h2>4. Kontak Redaksi</h2>
+<p>Untuk klarifikasi, koreksi, hak jawab, atau kerja sama, silakan hubungi kami melalui <strong>redaksibergulircom@gmail.com</strong>.</p>`,
+    },
+  };
+
+  if (!Array.isArray(parsed.pages)) parsed.pages = [];
+  let pagesUpdated = false;
+  for (const [slug, spec] of Object.entries(officialPages)) {
+    const idx = parsed.pages.findIndex((pg) => pg.slug === slug);
+    const existing = idx >= 0 ? parsed.pages[idx] : undefined;
+    if (spec.shouldReplace(existing)) {
+      const nextPage: StaticPageRecord = {
+        id: existing?.id || spec.id,
+        slug,
+        title: spec.title,
+        content: spec.content,
+        modified: nowIso,
+      };
+      if (idx >= 0) parsed.pages[idx] = nextPage;
+      else parsed.pages.push(nextPage);
+      pagesUpdated = true;
+    }
+  }
+  if (pagesUpdated || schemaSeeded || adPricesUpdated) {
+    saveDatabase(parsed);
+  }
+
   return parsed;
 }
 
@@ -701,12 +945,26 @@ async function fetchWpJson(url: string) {
 }
 
 function buildNewsArticleJsonLd(article: ArticleRecord, baseUrl: string) {
+  const isCurated = Boolean(article.sourceUrl || article.sourceName);
+  if (isCurated) {
+    const safeSrc = article.sourceUrl && /^https?:\/\//i.test(article.sourceUrl) ? article.sourceUrl : undefined;
+    return {
+      '@context': 'https://schema.org',
+      '@type': 'WebPage',
+      name: article.title,
+      description: article.seo?.description || article.excerpt,
+      url: `${baseUrl}/?artikel=${encodeURIComponent(article.slug)}`,
+      inLanguage: 'id-ID',
+      ...(safeSrc ? { isBasedOn: safeSrc, mainEntityOfPage: safeSrc } : {}),
+      ...(article.sourceName ? { creditText: `Sumber asli: ${article.sourceName}` } : {}),
+    };
+  }
   return {
     '@context': 'https://schema.org',
     '@type': 'NewsArticle',
     mainEntityOfPage: {
       '@type': 'WebPage',
-      '@id': `${baseUrl}/artikel/${article.slug}`,
+      '@id': `${baseUrl}/?artikel=${encodeURIComponent(article.slug)}`,
     },
     headline: article.title,
     description: article.seo?.description || article.excerpt,
@@ -1208,6 +1466,10 @@ async function startServer() {
         ...DEFAULT_AD_SETTINGS,
         ...(db.meta.adSettings || {}),
       },
+      shareSettings: {
+        ...DEFAULT_SHARE_SETTINGS,
+        ...(db.meta.shareSettings || {}),
+      },
       stats: {
         totalPosts: db.posts.length,
         publishedPosts: published.length,
@@ -1231,6 +1493,7 @@ async function startServer() {
     const status = sess ? requestedStatus : 'published';
     const sort = String(req.query.sort || 'newest').trim().toLowerCase();
     const premium = String(req.query.premium || '').trim().toLowerCase();
+    const curated = String(req.query.curated || '').trim().toLowerCase();
     const month = String(req.query.month || '').trim();
     const page = Math.max(1, Number(req.query.page || 1));
     const limit = Math.min(200, Math.max(1, Number(req.query.limit || 12)));
@@ -1241,12 +1504,20 @@ async function startServer() {
       list = list.filter((p) => p.status === status);
     }
 
+    if (curated === 'true') {
+      list = list.filter((p) => Boolean(p.sourceUrl || p.sourceName));
+    } else if (curated === 'false') {
+      list = list.filter((p) => !p.sourceUrl && !p.sourceName);
+    }
+
     if (category && category !== 'semua' && category !== 'all') {
+      const wantedCats = category.split(',').map((s) => s.trim().toLowerCase()).filter(Boolean);
+      const wantedSet = new Set(wantedCats);
       list = list.filter(
         (p) =>
-          p.categorySlug.toLowerCase() === category ||
-          p.category.toLowerCase() === category ||
-          (p.categories || []).some((c) => c.slug.toLowerCase() === category || c.name.toLowerCase() === category)
+          wantedSet.has(p.categorySlug.toLowerCase()) ||
+          wantedSet.has(p.category.toLowerCase()) ||
+          (p.categories || []).some((c) => wantedSet.has(c.slug.toLowerCase()) || wantedSet.has(c.name.toLowerCase()))
       );
     }
 
@@ -1309,7 +1580,7 @@ async function startServer() {
         return { p, score };
       })
       .sort((a, b) => b.score - a.score || new Date(b.p.date).getTime() - new Date(a.p.date).getTime())
-      .slice(0, 4)
+      .slice(0, 8)
       .map((x) => x.p);
 
     const comments = db.comments
@@ -1361,7 +1632,7 @@ async function startServer() {
       return;
     }
     const rawContent = String(body.content || '').trim();
-    const content = sanitizeServerHtml(rawContent || `<p>${title}</p>`);
+    const content = sanitizeServerHtml(simpleTextToCleanHtml(rawContent || title));
     const categoryName = String(body.category || 'Berita').trim();
     const categorySlug = makeSlug(categoryName);
     let slug = makeSlug(String(body.slug || title));
@@ -1440,6 +1711,7 @@ async function startServer() {
       tags: tagsInput,
       featuredImage: safeFeaturedImage,
       imageCaption: stripTags(String(body.imageCaption || '')).trim().slice(0, 260),
+      imageFrame: body.imageFrame !== undefined ? Boolean(body.imageFrame) : true,
       readTimeMinutes: calcReadTime(content),
       wordCount: calcWordCount(content),
       sticky: Boolean(body.sticky),
@@ -1478,7 +1750,7 @@ async function startServer() {
     const existing = db.posts[idx];
     const body = req.body || {};
     const title = body.title !== undefined ? String(body.title).trim() : existing.title;
-    const content = body.content !== undefined ? sanitizeServerHtml(String(body.content)) : existing.content;
+    const content = body.content !== undefined ? sanitizeServerHtml(simpleTextToCleanHtml(String(body.content))) : existing.content;
     const category = body.category !== undefined ? String(body.category).trim() : existing.category;
     const categorySlug = makeSlug(category);
     const excerpt =
@@ -1554,6 +1826,7 @@ async function startServer() {
       tags: tagsInput,
       featuredImage: nextFeaturedImage,
       imageCaption: body.imageCaption !== undefined ? stripTags(String(body.imageCaption)).trim().slice(0, 260) : existing.imageCaption,
+      imageFrame: body.imageFrame !== undefined ? Boolean(body.imageFrame) : existing.imageFrame,
       sticky: body.sticky !== undefined ? Boolean(body.sticky) : existing.sticky,
       isPremium: body.isPremium !== undefined ? Boolean(body.isPremium) : existing.isPremium,
       readTimeMinutes: calcReadTime(content),
@@ -1954,6 +2227,58 @@ async function startServer() {
     res.json(db.meta.adSettings);
   });
 
+  app.get('/api/share-settings', (_req, res) => {
+    res.json({
+      ...DEFAULT_SHARE_SETTINGS,
+      ...(db.meta.shareSettings || {}),
+    });
+  });
+
+  app.patch('/api/share-settings', requireRole('super_admin', 'editor'), (req, res) => {
+    const body = req.body || {};
+    const current: ShareSettingsRecord = {
+      ...DEFAULT_SHARE_SETTINGS,
+      ...(db.meta.shareSettings || {}),
+    };
+    const nextHeader =
+      body.headerText !== undefined ? String(body.headerText || '').trim().slice(0, 140) : current.headerText;
+    const nextTemplate =
+      body.template !== undefined ? String(body.template || '').trim().slice(0, 1500) : current.template;
+    const nextCta =
+      body.ctaText !== undefined ? String(body.ctaText || '').trim().slice(0, 120) : current.ctaText;
+    const nextFooter =
+      body.footerText !== undefined ? String(body.footerText || '').trim().slice(0, 160) : current.footerText;
+    const nextHashtags =
+      body.defaultHashtags !== undefined
+        ? String(body.defaultHashtags || '').trim().slice(0, 220)
+        : current.defaultHashtags;
+    const nextMaxLen =
+      body.excerptMaxLength !== undefined
+        ? Math.min(320, Math.max(60, Math.round(Number(body.excerptMaxLength) || 160)))
+        : current.excerptMaxLength;
+
+    db.meta.shareSettings = {
+      headerText: nextHeader || DEFAULT_SHARE_SETTINGS.headerText,
+      template: nextTemplate || DEFAULT_SHARE_SETTINGS.template,
+      ctaText: nextCta,
+      footerText: nextFooter,
+      defaultHashtags: nextHashtags,
+      includeExcerpt: body.includeExcerpt !== undefined ? Boolean(body.includeExcerpt) : current.includeExcerpt,
+      includeSource: body.includeSource !== undefined ? Boolean(body.includeSource) : current.includeSource,
+      includeHashtags: body.includeHashtags !== undefined ? Boolean(body.includeHashtags) : current.includeHashtags,
+      excerptMaxLength: nextMaxLen,
+    };
+
+    const actor = getActor(req);
+    appendAudit('SHARE_SETTINGS_UPDATED', actor.username, actor.role, {
+      target: 'share-settings',
+      detail: 'Template pesan & broadcast media sosial diperbarui',
+      ip: getClientIp(req),
+    });
+    saveDatabase(db);
+    res.json(db.meta.shareSettings);
+  });
+
   app.delete('/api/ads/:id', requireRole('super_admin', 'editor', 'ad_manager'), (req, res) => {
     const before = db.ads.length;
     db.ads = db.ads.filter((a) => a.id !== req.params.id);
@@ -2143,6 +2468,507 @@ async function startServer() {
       categoryBreakdown,
       topArticles,
     });
+  });
+
+  // ===== KURASI & SCRAPER BERITA NASIONAL =====
+  app.get('/api/scraper/presets', requireRole('super_admin', 'editor', 'writer'), (_req, res) => {
+    res.json({ presets: SCRAPER_PRESETS });
+  });
+
+  app.post('/api/scraper/fetch-feed', requireRole('super_admin', 'editor', 'writer'), async (req, res) => {
+    const feedUrl = sanitizePublicHttpUrl(req.body?.feedUrl);
+    if (!feedUrl) {
+      res.status(400).json({ error: 'URL feed RSS tidak valid atau mengarah ke jaringan internal.' });
+      return;
+    }
+    const limit = Math.min(40, Math.max(1, Number(req.body?.limit || 20)));
+    try {
+      const feed = await fetchRssFeed(feedUrl, limit);
+      const existingUrls = new Set(
+        db.posts.map((p) => (p.sourceUrl || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const existingTitles = new Set(
+        db.posts.map((p) => p.title.trim().toLowerCase())
+      );
+      const items = feed.items.map((item) => ({
+        ...item,
+        alreadyImported:
+          existingUrls.has(item.link.trim().toLowerCase()) ||
+          existingTitles.has(item.title.trim().toLowerCase()),
+      }));
+      res.json({ ...feed, items });
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Gagal mengambil feed RSS dari media sumber.',
+      });
+    }
+  });
+
+  app.post('/api/scraper/fetch-article', requireRole('super_admin', 'editor', 'writer'), async (req, res) => {
+    const url = sanitizePublicHttpUrl(req.body?.url);
+    if (!url) {
+      res.status(400).json({ error: 'URL artikel tidak valid atau mengarah ke jaringan internal.' });
+      return;
+    }
+    const fallback = {
+      sourceName: stripTags(String(req.body?.sourceName || '')).trim().slice(0, 80) || undefined,
+      title: stripTags(String(req.body?.title || '')).trim().slice(0, 220) || undefined,
+      excerpt: stripTags(String(req.body?.excerpt || '')).trim().slice(0, 280) || undefined,
+      imageUrl: sanitizePublicHttpUrl(req.body?.imageUrl) || undefined,
+      pubDate: typeof req.body?.pubDate === 'string' ? req.body.pubDate : undefined,
+    };
+    try {
+      const article = await scrapeArticleUrl(url, fallback);
+      res.json(article);
+    } catch (err) {
+      if (fallback.title && fallback.excerpt) {
+        const plain = fallback.excerpt;
+        res.json({
+          title: fallback.title,
+          excerpt: fallback.excerpt,
+          plainContent: plain,
+          htmlContent: simpleTextToCleanHtml(plain),
+          featuredImage: fallback.imageUrl || '',
+          author: fallback.sourceName || 'Redaksi Sumber',
+          sourceName: fallback.sourceName || 'Media Nasional',
+          sourceUrl: url,
+          publishedAt: fallback.pubDate || new Date().toISOString(),
+          wordCount: calcWordCount(plain),
+          extractionNote:
+            err instanceof Error
+              ? `${err.message} Ringkasan dari RSS tetap dimuat agar dapat Anda lengkapi di editor.`
+              : 'Halaman sumber membatasi pembacaan penuh. Ringkasan dari RSS dimuat agar dapat Anda lengkapi di editor.',
+        });
+        return;
+      }
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Gagal mengambil isi artikel dari URL sumber.',
+      });
+    }
+  });
+
+  app.post('/api/scraper/import', requireRole('super_admin', 'editor', 'writer'), (req, res) => {
+    const body = req.body || {};
+    const title = stripTags(String(body.title || '')).trim().slice(0, 220);
+    const sourceUrl = sanitizePublicHttpUrl(body.sourceUrl);
+    if (!title) {
+      res.status(400).json({ error: 'Judul berita wajib ada.' });
+      return;
+    }
+    if (sourceUrl && db.posts.some((p) => (p.sourceUrl || '').trim().toLowerCase() === sourceUrl.toLowerCase())) {
+      res.status(409).json({ error: 'Berita dari URL sumber ini sudah pernah diimpor sebelumnya.' });
+      return;
+    }
+
+    const rawContent = String(body.content || body.plainContent || body.excerpt || '').trim();
+    const content = sanitizeServerHtml(simpleTextToCleanHtml(rawContent || title));
+    const categoryName = stripTags(String(body.category || 'Nasional')).trim().slice(0, 60) || 'Nasional';
+    const categorySlug = makeSlug(categoryName);
+    const foundCat = db.categories.find((c) => c.slug === categorySlug);
+    const finalCatName = foundCat?.name || categoryName;
+    const finalCatSlug = foundCat?.slug || categorySlug;
+
+    let slug = makeSlug(title);
+    if (db.posts.some((p) => p.slug === slug)) {
+      slug = `${slug}-${Date.now().toString().slice(-4)}`;
+    }
+
+    const sourceName = stripTags(String(body.sourceName || 'Media Nasional')).trim().slice(0, 80) || 'Media Nasional';
+    const safeFeaturedImage = sanitizePublicHttpUrl(body.featuredImage);
+    const excerpt =
+      stripTags(String(body.excerpt || '')).trim().slice(0, 260) ||
+      `${stripTags(content).slice(0, 200)}…`;
+    const now = new Date().toISOString();
+    const parsedDate = body.publishedAt ? new Date(String(body.publishedAt)) : null;
+    const articleDate = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.toISOString() : now;
+    const status: 'published' | 'draft' = body.status === 'published' ? 'published' : 'draft';
+    const actor = getActor(req);
+
+    const newPost: ArticleRecord = {
+      id: `node-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+      slug,
+      title,
+      excerpt,
+      content,
+      date: articleDate,
+      modified: now,
+      status,
+      author: actor.displayName || 'Redaksi Bergulir',
+      editor: '',
+      sourceName,
+      sourceUrl,
+      dateline: '',
+      photoCredit: safeFeaturedImage ? sourceName : '',
+      category: finalCatName,
+      categorySlug: finalCatSlug,
+      categories: [
+        foundCat
+          ? { id: foundCat.id, name: foundCat.name, slug: foundCat.slug }
+          : { id: Date.now(), name: finalCatName, slug: finalCatSlug },
+      ],
+      tags: [
+        { id: Date.now() + 1, name: finalCatName, slug: finalCatSlug },
+        { id: Date.now() + 2, name: sourceName, slug: makeSlug(sourceName) },
+      ],
+      featuredImage: safeFeaturedImage,
+      imageCaption: title.slice(0, 180),
+      imageFrame: body.imageFrame !== undefined ? Boolean(body.imageFrame) : true,
+      readTimeMinutes: calcReadTime(content),
+      wordCount: calcWordCount(content),
+      sticky: false,
+      isPremium: false,
+      views: 0,
+      seo: {
+        title: title.slice(0, 120),
+        description: excerpt.slice(0, 160),
+        canonical: `https://bergulir.com/${slug}/`,
+        ogImage: safeFeaturedImage,
+      },
+      source: 'node-cms',
+    };
+
+    if (!foundCat) {
+      db.categories.push({ id: Date.now(), name: finalCatName, slug: finalCatSlug, count: status === 'published' ? 1 : 0 });
+    }
+    db.posts.unshift(newPost);
+    appendAudit('SCRAPER_IMPORT', actor.username, actor.role, {
+      target: slug,
+      detail: `${status} · ${finalCatName} · Sumber: ${sourceName}`,
+      ip: getClientIp(req),
+    });
+    recomputeCategoryCounts();
+    saveDatabase(db);
+    res.status(201).json(newPost);
+  });
+
+  // ===== AUTO-SCANNER & AUTO-PUBLISHER KURASI NASIONAL =====
+  let isAutoScanRunning = false;
+
+  const getScraperAutoConfig = (): ScraperAutoConfigRecord => {
+    const raw = db.meta.scraperAuto;
+    const validIds = Array.isArray(raw?.presetIds)
+      ? raw.presetIds.filter((id) => VALID_PRESET_ID_SET.has(id))
+      : [];
+    return {
+      ...DEFAULT_SCRAPER_AUTO_CONFIG,
+      ...(raw || {}),
+      intervalMinutes: Math.min(120, Math.max(5, Number(raw?.intervalMinutes ?? 15) || 15)),
+      maxPerFeedPerRun: Math.min(5, Math.max(1, Number(raw?.maxPerFeedPerRun ?? 2) || 2)),
+      presetIds: validIds.length > 0 ? validIds : DEFAULT_AUTO_SCRAPER_PRESET_IDS.slice(),
+      totalAutoImported: Number(raw?.totalAutoImported || 0),
+    };
+  };
+
+  const runAutoScraperCycle = async (trigger: 'schedule' | 'manual', actorLabel = 'auto-kurator') => {
+    if (isAutoScanRunning) {
+      return {
+        imported: 0,
+        skipped: 0,
+        errors: ['Pemindaian otomatis sedang berlangsung.'],
+        config: getScraperAutoConfig(),
+        importedArticles: [] as Array<{ id: string; slug: string; title: string; category: string; sourceName: string; status: 'published' | 'draft' }>,
+      };
+    }
+
+    isAutoScanRunning = true;
+    const cfg = getScraperAutoConfig();
+    db.meta.scraperAuto = { ...cfg, lastRunStatus: 'running' };
+
+    const importedArticles: Array<{
+      id: string;
+      slug: string;
+      title: string;
+      category: string;
+      sourceName: string;
+      status: 'published' | 'draft';
+    }> = [];
+    const errors: string[] = [];
+    let skipped = 0;
+
+    try {
+      const activePresets = cfg.presetIds
+        .map((id) => SCRAPER_PRESETS.find((p) => p.id === id))
+        .filter((p): p is NonNullable<typeof p> => Boolean(p));
+
+      const existingUrls = new Set(
+        db.posts.map((p) => (p.sourceUrl || '').trim().toLowerCase()).filter(Boolean)
+      );
+      const existingTitles = new Set(
+        db.posts.map((p) => p.title.trim().toLowerCase())
+      );
+
+      const maxTotalPerCycle = 16;
+
+      for (const preset of activePresets) {
+        if (importedArticles.length >= maxTotalPerCycle) break;
+
+        let feed;
+        try {
+          feed = await fetchRssFeed(preset.url, Math.max(6, cfg.maxPerFeedPerRun * 4));
+        } catch (err) {
+          errors.push(`${preset.name}: ${err instanceof Error ? err.message : 'Gagal membaca feed'}`);
+          continue;
+        }
+
+        let importedFromFeed = 0;
+        const matchedCat = db.categories.find((c) => c.slug === preset.defaultCategorySlug);
+        const targetCatName = matchedCat?.name || preset.topic || 'Nasional';
+        const targetCatSlug = matchedCat?.slug || preset.defaultCategorySlug || 'nasional';
+
+        for (const item of feed.items) {
+          if (importedFromFeed >= cfg.maxPerFeedPerRun || importedArticles.length >= maxTotalPerCycle) break;
+
+          const normUrl = item.link.trim().toLowerCase();
+          const normTitle = item.title.trim().toLowerCase();
+          if (existingUrls.has(normUrl) || existingTitles.has(normTitle)) {
+            skipped += 1;
+            continue;
+          }
+
+          let extracted;
+          try {
+            extracted = await scrapeArticleUrl(item.link, {
+              sourceName: item.sourceName || preset.sourceName,
+              title: item.title,
+              excerpt: item.excerpt,
+              imageUrl: item.imageUrl,
+              pubDate: item.pubDate,
+            });
+          } catch {
+            // Fall back to RSS summary cleanly so feed updates still succeed if full page blocks bots
+            extracted = {
+              title: item.title,
+              excerpt: item.excerpt,
+              plainContent: item.excerpt || item.title,
+              htmlContent: simpleTextToCleanHtml(item.excerpt || item.title),
+              featuredImage: sanitizePublicHttpUrl(item.imageUrl),
+              author: preset.sourceName,
+              sourceName: preset.sourceName,
+              sourceUrl: item.link,
+              publishedAt: item.pubDate || new Date().toISOString(),
+              wordCount: calcWordCount(item.excerpt || item.title),
+            };
+          }
+
+          const finalTitle = stripTags(extracted.title || item.title).trim().slice(0, 220);
+          if (!finalTitle) {
+            skipped += 1;
+            continue;
+          }
+          const finalSourceUrl = sanitizePublicHttpUrl(extracted.sourceUrl || item.link);
+          if (
+            (finalSourceUrl && existingUrls.has(finalSourceUrl.toLowerCase())) ||
+            existingTitles.has(finalTitle.toLowerCase())
+          ) {
+            skipped += 1;
+            continue;
+          }
+
+          const rawBody = (extracted.plainContent || extracted.excerpt || item.excerpt || finalTitle).trim();
+          const content = sanitizeServerHtml(simpleTextToCleanHtml(rawBody));
+          const excerpt =
+            stripTags(extracted.excerpt || item.excerpt || '').trim().slice(0, 260) ||
+            `${stripTags(content).slice(0, 200)}…`;
+          const safeImage = sanitizePublicHttpUrl(extracted.featuredImage || item.imageUrl);
+          const now = new Date().toISOString();
+          const parsedPub = extracted.publishedAt ? new Date(extracted.publishedAt) : null;
+          const articleDate =
+            parsedPub && !Number.isNaN(parsedPub.getTime()) ? parsedPub.toISOString() : now;
+
+          let slug = makeSlug(finalTitle);
+          if (db.posts.some((p) => p.slug === slug)) {
+            slug = `${slug}-${Date.now().toString().slice(-4)}`;
+          }
+          const status: 'published' | 'draft' = cfg.autoPublish ? 'published' : 'draft';
+          const sourceName = stripTags(extracted.sourceName || preset.sourceName).trim().slice(0, 80) || preset.sourceName;
+
+          const newPost: ArticleRecord = {
+            id: `node-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
+            slug,
+            title: finalTitle,
+            excerpt,
+            content,
+            date: articleDate,
+            modified: now,
+            status,
+            author: 'Redaksi Bergulir',
+            editor: '',
+            sourceName,
+            sourceUrl: finalSourceUrl,
+            dateline: '',
+            photoCredit: safeImage ? sourceName : '',
+            category: targetCatName,
+            categorySlug: targetCatSlug,
+            categories: [
+              matchedCat
+                ? { id: matchedCat.id, name: matchedCat.name, slug: matchedCat.slug }
+                : { id: Date.now(), name: targetCatName, slug: targetCatSlug },
+            ],
+            tags: [
+              { id: Date.now() + 1, name: targetCatName, slug: targetCatSlug },
+              { id: Date.now() + 2, name: sourceName, slug: makeSlug(sourceName) },
+            ],
+            featuredImage: safeImage,
+            imageCaption: finalTitle.slice(0, 180),
+            imageFrame: cfg.autoFrame,
+            readTimeMinutes: calcReadTime(content),
+            wordCount: calcWordCount(content),
+            sticky: false,
+            isPremium: false,
+            views: 0,
+            seo: {
+              title: finalTitle.slice(0, 120),
+              description: excerpt.slice(0, 160),
+              canonical: `https://bergulir.com/${slug}/`,
+              ogImage: safeImage,
+            },
+            source: 'node-cms',
+          };
+
+          if (!matchedCat) {
+            db.categories.push({ id: Date.now(), name: targetCatName, slug: targetCatSlug, count: 0 });
+          }
+
+          db.posts.unshift(newPost);
+          existingUrls.add(normUrl);
+          if (finalSourceUrl) existingUrls.add(finalSourceUrl.toLowerCase());
+          existingTitles.add(normTitle);
+          existingTitles.add(finalTitle.toLowerCase());
+          importedFromFeed += 1;
+
+          importedArticles.push({
+            id: newPost.id,
+            slug: newPost.slug,
+            title: newPost.title,
+            category: newPost.category,
+            sourceName: newPost.sourceName || sourceName,
+            status: newPost.status,
+          });
+        }
+      }
+
+      const nowIso = new Date().toISOString();
+      const summary =
+        importedArticles.length > 0
+          ? `${importedArticles.length} berita baru ${cfg.autoPublish ? 'diterbitkan' : 'disimpan sebagai draf'} (${skipped} duplikat dilewati)${errors.length ? `, ${errors.length} sumber terkendala` : ''}.`
+          : `Tidak ada berita baru (${skipped} duplikat dilewati)${errors.length ? `, ${errors.length} sumber terkendala` : ''}.`;
+
+      db.meta.scraperAuto = {
+        ...getScraperAutoConfig(),
+        lastRunAt: nowIso,
+        lastRunStatus: errors.length > 0 && importedArticles.length === 0 ? 'error' : 'ok',
+        lastRunSummary: summary,
+        totalAutoImported: (cfg.totalAutoImported || 0) + importedArticles.length,
+      };
+
+      if (importedArticles.length > 0) {
+        db.posts.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+        recomputeCategoryCounts();
+        appendAudit('SCRAPER_AUTO_RUN', actorLabel, trigger === 'manual' ? 'admin' : 'system', {
+          detail: `${trigger} · ${summary}`,
+        });
+      }
+      saveDatabase(db);
+
+      return {
+        imported: importedArticles.length,
+        skipped,
+        errors,
+        config: getScraperAutoConfig(),
+        importedArticles,
+      };
+    } finally {
+      isAutoScanRunning = false;
+    }
+  };
+
+  app.get('/api/scraper/auto-config', requireRole('super_admin', 'editor', 'writer'), (_req, res) => {
+    const recentImported = db.posts
+      .filter((p) => Boolean(p.sourceUrl))
+      .slice(0, 12)
+      .map((p) => ({
+        id: p.id,
+        slug: p.slug,
+        title: p.title,
+        category: p.category,
+        sourceName: p.sourceName || 'Media Nasional',
+        date: p.date,
+        status: p.status,
+      }));
+    res.json({
+      config: getScraperAutoConfig(),
+      isRunning: isAutoScanRunning,
+      presets: SCRAPER_PRESETS,
+      recentImported,
+    });
+  });
+
+  app.patch('/api/scraper/auto-config', requireRole('super_admin', 'editor'), (req, res) => {
+    const body = req.body || {};
+    const current = getScraperAutoConfig();
+    const nextPresetIds = Array.isArray(body.presetIds)
+      ? body.presetIds.map(String).filter((id: string) => VALID_PRESET_ID_SET.has(id))
+      : current.presetIds;
+
+    if (nextPresetIds.length === 0) {
+      res.status(400).json({ error: 'Pilih minimal satu sumber media nasional untuk dipindai otomatis.' });
+      return;
+    }
+
+    const updated: ScraperAutoConfigRecord = {
+      ...current,
+      enabled: body.enabled !== undefined ? Boolean(body.enabled) : current.enabled,
+      intervalMinutes:
+        body.intervalMinutes !== undefined
+          ? Math.min(120, Math.max(5, Number(body.intervalMinutes) || current.intervalMinutes))
+          : current.intervalMinutes,
+      maxPerFeedPerRun:
+        body.maxPerFeedPerRun !== undefined
+          ? Math.min(5, Math.max(1, Number(body.maxPerFeedPerRun) || current.maxPerFeedPerRun))
+          : current.maxPerFeedPerRun,
+      autoPublish: body.autoPublish !== undefined ? Boolean(body.autoPublish) : current.autoPublish,
+      autoFrame: body.autoFrame !== undefined ? Boolean(body.autoFrame) : current.autoFrame,
+      presetIds: Array.from(new Set(nextPresetIds)),
+    };
+
+    db.meta.scraperAuto = updated;
+    const actor = getActor(req);
+    appendAudit('SCRAPER_AUTO_CONFIG', actor.username, actor.role, {
+      detail: `Aktif: ${updated.enabled} · Interval: ${updated.intervalMinutes} mnt · ${updated.presetIds.length} sumber · Auto-tayang: ${updated.autoPublish}`,
+      ip: getClientIp(req),
+    });
+    saveDatabase(db);
+
+    const recentImported = db.posts
+      .filter((p) => Boolean(p.sourceUrl))
+      .slice(0, 12)
+      .map((p) => ({
+        id: p.id,
+        slug: p.slug,
+        title: p.title,
+        category: p.category,
+        sourceName: p.sourceName || 'Media Nasional',
+        date: p.date,
+        status: p.status,
+      }));
+    res.json({
+      config: updated,
+      isRunning: isAutoScanRunning,
+      presets: SCRAPER_PRESETS,
+      recentImported,
+    });
+  });
+
+  app.post('/api/scraper/auto-run', requireRole('super_admin', 'editor', 'writer'), async (req, res) => {
+    const actor = getActor(req);
+    try {
+      const result = await runAutoScraperCycle('manual', actor.username);
+      res.json(result);
+    } catch (err) {
+      res.status(502).json({
+        error: err instanceof Error ? err.message : 'Gagal menjalankan pemindaian otomatis.',
+      });
+    }
   });
 
   app.post('/api/sync-wordpress', requireRole('super_admin'), async (req, res) => {
@@ -2422,7 +3248,9 @@ async function startServer() {
 
   app.get('/api/rss.xml', (req, res) => {
     const baseUrl = `${req.protocol}://${req.get('host')}`;
-    const latest = db.posts.filter((p) => p.status === 'published').slice(0, 40);
+    const latest = db.posts
+      .filter((p) => p.status === 'published' && !p.sourceUrl && !p.sourceName)
+      .slice(0, 40);
     const itemsXml = latest
       .map(
         (p) => `
@@ -2454,7 +3282,7 @@ async function startServer() {
   });
 
   app.get('/api/seo-audit', requireRole('super_admin', 'editor', 'writer'), (_req, res) => {
-    const published = db.posts.filter((p) => p.status === 'published');
+    const published = db.posts.filter((p) => p.status === 'published' && !p.sourceUrl && !p.sourceName);
     let missingDescCount = 0;
     let longTitleCount = 0;
     let missingImageCount = 0;
@@ -2556,6 +3384,7 @@ async function startServer() {
     let updatedCount = 0;
 
     for (const p of db.posts) {
+      if (p.sourceUrl || p.sourceName) continue;
       let changed = false;
       const plain = stripTags(p.content || p.excerpt || p.title);
       const currentDesc = (p.seo?.description || '').trim();
@@ -2631,7 +3460,7 @@ Sitemap: ${baseUrl}/api/sitemap-news.xml
 
   const sendSitemapXml = (req: express.Request, res: express.Response) => {
     const baseUrl = `${req.protocol}://${req.get('host')}`;
-    const published = db.posts.filter((p) => p.status === 'published');
+    const published = db.posts.filter((p) => p.status === 'published' && !p.sourceUrl && !p.sourceName);
     const urls = [
       `<url><loc>${escapeXml(baseUrl)}</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
       `<url><loc>${escapeXml(`${baseUrl}/?view=index`)}</loc><changefreq>hourly</changefreq><priority>0.9</priority></url>`,
@@ -2662,7 +3491,9 @@ Sitemap: ${baseUrl}/api/sitemap-news.xml
 
   app.get('/api/sitemap-news.xml', (req, res) => {
     const baseUrl = `${req.protocol}://${req.get('host')}`;
-    const recent = db.posts.filter((p) => p.status === 'published').slice(0, 100);
+    const recent = db.posts
+      .filter((p) => p.status === 'published' && !p.sourceUrl && !p.sourceName)
+      .slice(0, 100);
     const items = recent
       .map(
         (p) => `  <url>
@@ -2711,6 +3542,39 @@ ${items}
   const port = Number(process.env.PORT || 3000);
   app.listen(port, '0.0.0.0', () => {
     console.log(`Bergulir.com Node.js server berjalan di http://localhost:${port} (${db.posts.length} artikel dimigrasi)`);
+
+    // Schedule automatic national news scanning & publishing
+    const maybeRunScheduledScan = () => {
+      const cfg = getScraperAutoConfig();
+      if (!cfg.enabled || isAutoScanRunning) return;
+      const lastMs = cfg.lastRunAt ? new Date(cfg.lastRunAt).getTime() : 0;
+      const intervalMs = cfg.intervalMinutes * 60 * 1000;
+      if (!lastMs || Date.now() - lastMs >= intervalMs) {
+        void runAutoScraperCycle('schedule', 'auto-kurator').then((r) => {
+          if (r.imported > 0) {
+            console.log(`[Kurasi Otomatis] ${r.imported} berita nasional baru dipublikasikan.`);
+          }
+        }).catch(() => undefined);
+      }
+    };
+
+    // Initial check shortly after boot so national/world/tech columns populate promptly
+    setTimeout(() => {
+      const cfg = getScraperAutoConfig();
+      if (!cfg.enabled) return;
+      const curatedCount = db.posts.filter((p) => Boolean(p.sourceUrl)).length;
+      if (curatedCount === 0 || !cfg.lastRunAt) {
+        void runAutoScraperCycle('schedule', 'auto-kurator').then((r) => {
+          if (r.imported > 0) {
+            console.log(`[Kurasi Otomatis] ${r.imported} berita nasional awal dipublikasikan.`);
+          }
+        }).catch(() => undefined);
+      } else {
+        maybeRunScheduledScan();
+      }
+    }, 4500);
+
+    setInterval(maybeRunScheduledScan, 60 * 1000);
   });
 }
 

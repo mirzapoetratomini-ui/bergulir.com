@@ -63,9 +63,9 @@ export function MobileBottomNav({
   return (
     <nav
       aria-label="Navigasi seluler"
-      className="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 dark:bg-[#0E1015]/95 backdrop-blur-md border-t border-neutral-200 dark:border-neutral-800 pb-safe no-print"
+      className="md:hidden fixed bottom-0 inset-x-0 z-40 px-2.5 pb-[max(env(safe-area-inset-bottom,0px),8px)] pt-1 pointer-events-none no-print"
     >
-      <div className="grid grid-cols-5 h-16">
+      <div className="pointer-events-auto mx-auto max-w-md rounded-2xl bg-white/92 dark:bg-[#13161C]/92 backdrop-blur-xl border border-neutral-200/80 dark:border-neutral-700/70 shadow-[0_8px_30px_rgba(15,23,42,0.12)] grid grid-cols-5 h-[62px] px-1">
         {items.map((item) => {
           const Icon = item.icon;
           return (
@@ -73,24 +73,27 @@ export function MobileBottomNav({
               key={item.id}
               type="button"
               onClick={item.onClick}
-              className={`relative flex flex-col items-center justify-center gap-1 text-[10px] font-semibold transition-colors cursor-pointer ${
+              className={`relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold transition-all active:scale-95 cursor-pointer ${
                 item.active
                   ? 'text-[#0284C7] dark:text-sky-400'
-                  : 'text-neutral-500 dark:text-neutral-400 active:text-[#111318] dark:active:text-white'
+                  : 'text-neutral-500 dark:text-neutral-400'
               }`}
             >
-              {item.active && (
-                <span className="absolute top-0 left-3 right-3 h-[2px] bg-[#0284C7] dark:bg-sky-400 rounded-b" />
-              )}
-              <span className="relative">
-                <Icon className="w-5 h-5" />
+              <span
+                className={`relative flex items-center justify-center w-11 h-7 rounded-full transition-colors ${
+                  item.active
+                    ? 'bg-[#0284C7]/12 dark:bg-sky-400/15'
+                    : 'bg-transparent'
+                }`}
+              >
+                <Icon className="w-[19px] h-[19px]" strokeWidth={item.active ? 2.4 : 2} />
                 {item.badge !== undefined && (
-                  <span className="absolute -top-1.5 -right-2 min-w-[16px] h-4 px-1 rounded-full bg-[#0284C7] text-white text-[9px] font-mono leading-4 text-center tabular-nums">
+                  <span className="absolute -top-0.5 right-1 min-w-[16px] h-4 px-1 rounded-full bg-[#0284C7] text-white text-[9px] font-mono leading-4 text-center tabular-nums shadow-sm">
                     {item.badge > 9 ? '9+' : item.badge}
                   </span>
                 )}
               </span>
-              <span>{item.label}</span>
+              <span className={item.active ? 'font-bold' : 'font-medium'}>{item.label}</span>
             </button>
           );
         })}

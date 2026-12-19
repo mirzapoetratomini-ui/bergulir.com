@@ -14,6 +14,7 @@ import {
   AlertCircle,
   BarChart3,
   Check,
+  Copy,
   Crown,
   Download,
   Edit3,
@@ -23,14 +24,17 @@ import {
   FileText,
   FolderKanban,
   Globe,
+  Layers,
   LogOut,
   Megaphone,
   MessageSquare,
   Moon,
+  Newspaper,
   Plus,
   RefreshCw,
   Rss,
   Search,
+  Share2,
   ShieldCheck,
   Star,
   Sun,
@@ -49,12 +53,14 @@ import type {
   NewsletterSubscriber,
   Poll,
   ReaderComment,
+  ShareSettings,
   SiteMeta,
   SyncReport,
   TaxonomyItem,
 } from '../types';
 import { api, getAuthToken } from '../lib/api';
 import { formatIndonesianDate, formatNumber, formatShortDate, slugify } from '../lib/format';
+import { buildBroadcastText, getArticleShareUrl, mergeShareSettings } from '../lib/shareBroadcast';
 import { SeoTrafficPanel } from './SeoTrafficPanel';
 import { AdNetworkSettingsCard } from './AdNetworkSettingsCard';
 import { AdManagerModal, adToFormDraft, createEmptyAdDraft, type AdFormDraft } from './AdManagerModal';
@@ -66,6 +72,11 @@ import {
   createEmptyArticleDraft,
   type ArticleEditorDraft,
 } from './ArticleEditorModal';
+import { simpleTextToCleanHtml } from '../lib/articleFormat';
+import { NewsScraperPanel } from './NewsScraperPanel';
+import { ShareSettingsPanel } from './ShareSettingsPanel';
+import { CarouselStudioPanel } from './CarouselStudioPanel';
+import type { ScrapedArticleResult } from '../types';
 
 interface StudioViewProps {
   meta: SiteMeta;
@@ -85,6 +96,9 @@ interface StudioViewProps {
 type StudioTab =
   | 'analytics'
   | 'articles'
+  | 'scraper'
+  | 'share'
+  | 'carousel'
   | 'seo'
   | 'ads'
   | 'taxonomy'
@@ -94,9 +108,9 @@ type StudioTab =
   | 'users';
 
 const ROLE_ALLOWED_TABS: Record<AdminRole, StudioTab[]> = {
-  super_admin: ['analytics', 'articles', 'seo', 'ads', 'taxonomy', 'community', 'monetization', 'migration', 'users'],
-  editor: ['analytics', 'articles', 'seo', 'ads', 'taxonomy', 'community', 'monetization', 'users'],
-  writer: ['analytics', 'articles', 'seo', 'users'],
+  super_admin: ['analytics', 'articles', 'scraper', 'share', 'carousel', 'seo', 'ads', 'taxonomy', 'community', 'monetization', 'migration', 'users'],
+  editor: ['analytics', 'articles', 'scraper', 'share', 'carousel', 'seo', 'ads', 'taxonomy', 'community', 'monetization', 'users'],
+  writer: ['analytics', 'articles', 'scraper', 'carousel', 'seo', 'users'],
   ad_manager: ['analytics', 'ads', 'users'],
 };
 
@@ -134,6 +148,9 @@ export function StudioView({
   const [adInquiries, setAdInquiries] = useState<AdInquiry[]>([]);
   const [polls, setPolls] = useState<Poll[]>(initialPolls);
   const [paywallEnabled, setPaywallEnabled] = useState(meta.paywallEnabled !== false);
+  const [shareSettings, setShareSettings] = useState<ShareSettings>(() =>
+    mergeShareSettings(meta.shareSettings)
+  );
 
   const [searchQ, setSearchQ] = useState('');
   const [statusFilter, setStatusFilter] = useState<'all' | 'published' | 'draft'>('all');
@@ -188,6 +205,9 @@ export function StudioView({
     setAds(boot.ads || []);
     setCategories(boot.categories || []);
     setPolls(boot.polls || []);
+    if (boot.shareSettings || boot.meta?.shareSettings) {
+      setShareSettings(mergeShareSettings(boot.shareSettings || boot.meta?.shareSettings));
+    }
   };
 
   useEffect(() => {
@@ -289,6 +309,42 @@ export function StudioView({
     setEditorOpen(true);
   };
 
+  const openScrapedInEditor = (
+    scraped: ScrapedArticleResult,
+    targetCategoryName: string,
+    imageFrame = true
+  ) => {
+    const matchedCat = categories.find(
+      (c) => c.name.toLowerCase() === targetCategoryName.toLowerCase()
+    );
+    const catName = matchedCat?.name || targetCategoryName || 'Nasional';
+    const catSlug = matchedCat?.slug || slugify(catName);
+    setDraft({
+      title: scraped.title,
+      slug: slugify(scraped.title),
+      category: catName,
+      categorySlugs: [catSlug],
+      author: currentUser.displayName || 'Redaksi Bergulir',
+      editor: '',
+      sourceName: scraped.sourceName || 'Media Nasional',
+      sourceUrl: scraped.sourceUrl || '',
+      dateline: '',
+      excerpt: scraped.excerpt || '',
+      content: scraped.plainContent || '',
+      featuredImage: scraped.featuredImage || '',
+      imageCaption: scraped.title.slice(0, 180),
+      photoCredit: scraped.featuredImage ? scraped.sourceName || '' : '',
+      imageFrame,
+      tagsText: `${catName}, ${scraped.sourceName || 'Berita Nasional'}`,
+      status: 'draft',
+      sticky: false,
+      isPremium: false,
+      seoTitle: scraped.title.slice(0, 75),
+      seoDescription: (scraped.excerpt || '').slice(0, 160),
+    });
+    setEditorOpen(true);
+  };
+
   const handleSaveDraft = async (statusOverride?: 'published' | 'draft') => {
     setSaving(true);
     try {
@@ -322,10 +378,11 @@ export function StudioView({
         sourceUrl: draft.sourceUrl.trim(),
         dateline: draft.dateline.trim().toUpperCase(),
         excerpt: draft.excerpt.trim(),
-        content: draft.content,
+        content: simpleTextToCleanHtml(draft.content),
         featuredImage: draft.featuredImage.trim(),
         imageCaption: draft.imageCaption.trim(),
         photoCredit: draft.photoCredit.trim(),
+        imageFrame: draft.imageFrame,
         tags: draft.tagsText
           .split(',')
           .map((t) => t.trim())
@@ -539,6 +596,9 @@ export function StudioView({
   const allNavItems: Array<{ id: StudioTab; label: string; icon: typeof BarChart3; badge?: number }> = [
     { id: 'analytics', label: 'Ringkasan & Analitik', icon: BarChart3 },
     { id: 'articles', label: 'Kelola Artikel', icon: FileText, badge: articles.length },
+    { id: 'scraper', label: 'Kurasi Nasional', icon: Newspaper },
+    { id: 'share', label: 'Bagikan & Broadcast', icon: Share2 },
+    { id: 'carousel', label: 'Desain Carousel', icon: Layers },
     { id: 'seo', label: 'SEO & Trafik', icon: Globe },
     { id: 'ads', label: 'Iklan & Pesanan', icon: Megaphone, badge: newInquiriesCount || undefined },
     { id: 'taxonomy', label: 'Rubrik & Poling', icon: FolderKanban },
@@ -1036,6 +1096,20 @@ export function StudioView({
                             {formatNumber(art.views)}
                           </td>
                           <td className="py-3 px-4 text-right whitespace-nowrap">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const url = getArticleShareUrl(art);
+                                const text = buildBroadcastText(art, url, shareSettings);
+                                navigator.clipboard?.writeText(text).catch(() => undefined);
+                                showNotice(`Broadcast "${art.title.slice(0, 38)}…" berhasil disalin.`);
+                              }}
+                              className="p-1.5 rounded text-[#059669] hover:bg-emerald-50 dark:hover:bg-emerald-950/40 cursor-pointer"
+                              title="Salin pesan broadcast"
+                              aria-label="Salin broadcast artikel"
+                            >
+                              <Copy className="w-4 h-4" />
+                            </button>
                             <button
                               type="button"
                               onClick={() => openEditEditor(art)}
@@ -1686,6 +1760,38 @@ export function StudioView({
                   </div>
                 </div>
               </div>
+            )}
+
+            {tab === 'scraper' && (
+              <NewsScraperPanel
+                categories={categories}
+                onOpenInEditor={openScrapedInEditor}
+                onImported={(msg) => {
+                  showNotice(msg);
+                  void loadAll();
+                  onDataChanged();
+                }}
+              />
+            )}
+
+            {tab === 'share' && (
+              <ShareSettingsPanel
+                initialSettings={shareSettings}
+                sampleArticle={articles[0]}
+                onSaved={(saved) => {
+                  setShareSettings(saved);
+                  onDataChanged();
+                  showNotice('Format tautan & broadcast media sosial berhasil disimpan.');
+                }}
+              />
+            )}
+
+            {tab === 'carousel' && (
+              <CarouselStudioPanel
+                articles={articles}
+                shareSettings={shareSettings}
+                onNotice={showNotice}
+              />
             )}
 
             {tab === 'users' && (

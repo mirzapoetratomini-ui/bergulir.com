@@ -13,36 +13,49 @@ export function MobileSwipeStories({ articles, onOpenArticle }: SwipeStoriesProp
   if (items.length === 0) return null;
 
   return (
-    <section aria-label="Sorotan Cepat Seluler" className="md:hidden pt-2 pb-6">
+    <section aria-label="Sorotan Cepat Seluler" className="md:hidden pt-1 pb-7">
       <div className="px-4 flex items-center justify-between mb-3">
-        <h2 className="text-sm font-bold text-[#111318] dark:text-white">
-          Geser Berita Pilihan
-        </h2>
-        <span className="text-[11px] font-medium text-neutral-500">Geser →</span>
+        <div className="flex items-center gap-2">
+          <span className="w-1.5 h-4 rounded-full bergulir-brand-rule" aria-hidden="true" />
+          <h2 className="text-sm font-bold text-[#111318] dark:text-white">
+            Geser Berita Pilihan
+          </h2>
+        </div>
+        <span className="text-[11px] font-semibold text-[#0284C7] dark:text-sky-400">Geser →</span>
       </div>
-      <div className="flex gap-3.5 overflow-x-auto snap-x snap-mandatory px-4 pb-1 no-scrollbar">
+      <div className="flex gap-3.5 overflow-x-auto snap-x snap-mandatory px-4 pb-2 no-scrollbar scroll-px-4">
         {items.map((art) => (
           <button
             key={art.id}
             type="button"
             onClick={() => onOpenArticle(art.slug, art)}
-            className="snap-start shrink-0 w-[78vw] max-w-[300px] text-left rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#171A21] overflow-hidden cursor-pointer flex flex-col"
+            className="snap-start shrink-0 w-[80vw] max-w-[304px] text-left rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-[#171A21] shadow-sm active:scale-[0.99] transition-transform overflow-hidden cursor-pointer flex flex-col"
           >
             <EditorialImage
               src={art.featuredImage}
               alt={art.title}
               category={art.category}
+              showFrame={Boolean(art.imageFrame)}
+              frameSize="sm"
               className="aspect-[16/9] w-full"
             />
-            <div className="p-3.5 space-y-1.5">
-              <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                <span className="font-semibold text-[#0284C7] dark:text-sky-400">{art.category}</span>
-                <span className="mx-1.5" aria-hidden="true">·</span>
-                <span>{formatShortDate(art.date)}</span>
-              </p>
-              <h3 className="text-sm font-bold leading-snug text-[#111318] dark:text-white line-clamp-2">
-                {art.title}
-              </h3>
+            <div className="p-3.5 space-y-1.5 flex-1 flex flex-col justify-between">
+              <div className="space-y-1.5">
+                <p className="text-[11px] text-neutral-500 dark:text-neutral-400 flex flex-wrap items-center gap-x-1.5">
+                  <span className="font-semibold text-[#0284C7] dark:text-sky-400">{art.category}</span>
+                  {art.sourceName && (
+                    <>
+                      <span aria-hidden="true">·</span>
+                      <span className="font-medium text-[#059669] dark:text-emerald-400">{art.sourceName}</span>
+                    </>
+                  )}
+                  <span aria-hidden="true">·</span>
+                  <span>{formatShortDate(art.date)}</span>
+                </p>
+                <h3 className="text-[14px] font-bold leading-snug text-[#111318] dark:text-white line-clamp-2">
+                  {art.title}
+                </h3>
+              </div>
             </div>
           </button>
         ))}

@@ -39,7 +39,7 @@ const DEFAULT_PACKAGES: AdPackage[] = [
     slotKey: 'header_leaderboard',
     name: 'Leaderboard Utama (Header)',
     size: '970 × 120 px (Desktop) · 320 × 100 px (Mobile)',
-    price: 'Rp 3.500.000 / bulan',
+    price: 'Rp 150.000 / bulan',
     description:
       'Posisi paling strategis tepat di bawah navigasi utama, tampil di seluruh halaman berita dengan visibilitas pertama.',
     features: [
@@ -54,7 +54,7 @@ const DEFAULT_PACKAGES: AdPackage[] = [
     slotKey: 'sidebar_mpu',
     name: 'Sidebar Sticky MPU',
     size: '300 × 250 px',
-    price: 'Rp 1.750.000 / bulan',
+    price: 'Rp 75.000 / bulan',
     description:
       'Menempel di kolom samping saat pembaca membaca berita sehingga durasi paparan iklan jauh lebih tinggi.',
     features: [
@@ -68,7 +68,7 @@ const DEFAULT_PACKAGES: AdPackage[] = [
     slotKey: 'in_feed_banner',
     name: 'In-Feed Arus Berita',
     size: '728 × 90 px (Responsif)',
-    price: 'Rp 2.250.000 / bulan',
+    price: 'Rp 100.000 / bulan',
     description:
       'Menyatu alami di sela daftar berita terbaru untuk menjaga kenyamanan pembaca sekaligus menarik perhatian.',
     features: [
@@ -82,7 +82,7 @@ const DEFAULT_PACKAGES: AdPackage[] = [
     slotKey: 'advertorial',
     name: 'Advertorial & Liputan Khusus',
     size: 'Artikel Penuh + Galeri + SEO Yoast',
-    price: 'Rp 2.500.000 / tayang',
+    price: 'Rp 125.000 / tayang',
     description:
       'Publikasi artikel profil, program pemerintah, produk, atau kegiatan Anda yang ditulis mengikuti standar redaksi.',
     features: [
@@ -100,7 +100,7 @@ export function IklanPage({ bootstrap, onBack }: IklanPageProps) {
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [packageName, setPackageName] = useState(DEFAULT_PACKAGES[0].name);
-  const [budget, setBudget] = useState('Rp 1.500.000 – Rp 3.500.000');
+  const [budget, setBudget] = useState(DEFAULT_PACKAGES[0].price);
   const [startDate, setStartDate] = useState('');
   const [duration, setDuration] = useState('1 Bulan');
   const [notes, setNotes] = useState('');
@@ -120,6 +120,7 @@ export function IklanPage({ bootstrap, onBack }: IklanPageProps) {
 
   const handleSelectPackage = (pkg: AdPackage) => {
     setPackageName(pkg.name);
+    setBudget(pkg.price);
     setPreviewSlot(pkg.slotKey);
     document.getElementById('form-pesan-iklan')?.scrollIntoView({ behavior: 'smooth' });
   };
@@ -581,7 +582,7 @@ export function IklanPage({ bootstrap, onBack }: IklanPageProps) {
                 type="text"
                 value={budget}
                 onChange={(e) => setBudget(e.target.value)}
-                placeholder="Contoh: Rp 2.500.000"
+                placeholder="Contoh: Rp 75.000 – Rp 150.000 / bulan"
                 className="w-full px-3.5 py-2.5 text-sm rounded-md border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#0E1015] text-neutral-900 dark:text-white"
               />
             </div>

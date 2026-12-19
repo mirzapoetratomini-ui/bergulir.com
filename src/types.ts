@@ -35,6 +35,7 @@ export interface Article {
   tags: TaxonomyItem[];
   featuredImage: string;
   imageCaption?: string;
+  imageFrame?: boolean;
   originalUrl?: string;
   readTimeMinutes: number;
   wordCount: number;
@@ -146,6 +147,18 @@ export interface EditorialTip {
   createdAt: string;
 }
 
+export interface ShareSettings {
+  headerText: string;
+  template: string;
+  ctaText: string;
+  footerText: string;
+  defaultHashtags: string;
+  includeExcerpt: boolean;
+  includeSource: boolean;
+  includeHashtags: boolean;
+  excerptMaxLength: number;
+}
+
 export interface SiteMeta {
   siteName: string;
   tagline: string;
@@ -158,6 +171,7 @@ export interface SiteMeta {
   lastSyncedAt: string;
   paywallEnabled?: boolean;
   adSettings?: AdNetworkSettings;
+  shareSettings?: ShareSettings;
 }
 
 export interface BootstrapData {
@@ -168,6 +182,7 @@ export interface BootstrapData {
   polls: Poll[];
   ads: AdSlot[];
   adSettings?: AdNetworkSettings;
+  shareSettings?: ShareSettings;
   stats: {
     totalPosts: number;
     publishedPosts: number;
@@ -303,6 +318,83 @@ export interface AuthStatusResponse {
   needsSetup: boolean;
   envConfigured: boolean;
   user: AdminUser | null;
+}
+
+export interface ScraperPreset {
+  id: string;
+  name: string;
+  sourceName: string;
+  topic: string;
+  topicGroup: 'Nasional' | 'Dunia' | 'Teknologi' | 'Politik & Hukum' | 'Ekonomi';
+  defaultCategorySlug: string;
+  url: string;
+}
+
+export interface ScraperAutoConfig {
+  enabled: boolean;
+  intervalMinutes: number;
+  maxPerFeedPerRun: number;
+  autoPublish: boolean;
+  autoFrame: boolean;
+  presetIds: string[];
+  lastRunAt?: string;
+  lastRunStatus?: 'idle' | 'running' | 'ok' | 'error';
+  lastRunSummary?: string;
+  totalAutoImported: number;
+}
+
+export interface ScraperAutoStatusResponse {
+  config: ScraperAutoConfig;
+  isRunning: boolean;
+  presets: ScraperPreset[];
+  recentImported: Array<{
+    id: string;
+    slug: string;
+    title: string;
+    category: string;
+    sourceName: string;
+    date: string;
+    status: 'published' | 'draft';
+  }>;
+}
+
+export interface ScraperAutoRunResponse {
+  imported: number;
+  skipped: number;
+  errors: string[];
+  config: ScraperAutoConfig;
+  importedArticles: Array<{
+    id: string;
+    slug: string;
+    title: string;
+    category: string;
+    sourceName: string;
+    status: 'published' | 'draft';
+  }>;
+}
+
+export interface ScrapedFeedItem {
+  title: string;
+  link: string;
+  excerpt: string;
+  pubDate: string;
+  imageUrl: string;
+  sourceName: string;
+  alreadyImported?: boolean;
+}
+
+export interface ScrapedArticleResult {
+  title: string;
+  excerpt: string;
+  plainContent: string;
+  htmlContent: string;
+  featuredImage: string;
+  author: string;
+  sourceName: string;
+  sourceUrl: string;
+  publishedAt: string;
+  wordCount: number;
+  extractionNote?: string;
 }
 
 export type AppView =

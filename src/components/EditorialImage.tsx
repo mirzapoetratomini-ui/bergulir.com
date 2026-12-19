@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { Newspaper } from 'lucide-react';
 import { resolveMediaUrl } from '../lib/format';
+import { BergulirPhotoFrame } from './BergulirPhotoFrame';
 
 interface EditorialImageProps {
   src?: string;
@@ -9,6 +10,8 @@ interface EditorialImageProps {
   className?: string;
   imgClassName?: string;
   priority?: boolean;
+  showFrame?: boolean;
+  frameSize?: 'sm' | 'md' | 'lg';
   children?: React.ReactNode;
 }
 
@@ -19,6 +22,8 @@ export function EditorialImage({
   className = '',
   imgClassName = '',
   priority = false,
+  showFrame = false,
+  frameSize = 'md',
   children,
 }: EditorialImageProps) {
   const [failed, setFailed] = useState(false);
@@ -58,6 +63,7 @@ export function EditorialImage({
         onError={() => setFailed(true)}
         className={`w-full h-full object-cover transition-transform duration-500 ease-[cubic-bezier(0.16,1,0.3,1)] ${imgClassName}`}
       />
+      {showFrame && <BergulirPhotoFrame size={frameSize} />}
       {children}
     </div>
   );

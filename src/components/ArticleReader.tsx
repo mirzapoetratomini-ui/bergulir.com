@@ -7,13 +7,16 @@ import {
   BookmarkCheck,
   BookOpen,
   Check,
+  Copy,
   Crown,
   ExternalLink,
   Focus,
   Link2,
+  MessageCircle,
   MessageSquare,
   Printer,
   Quote,
+  Send,
   Share2,
   ThumbsUp,
   Lightbulb,
@@ -21,9 +24,11 @@ import {
   BookmarkPlus,
   MapPin,
 } from 'lucide-react';
-import type { AdNetworkSettings, AdSlot, Article, ReaderComment } from '../types';
+import type { AdNetworkSettings, AdSlot, Article, ReaderComment, ShareSettings } from '../types';
 import { api } from '../lib/api';
 import { formatIndonesianDate, formatNumber, formatRelativeTime, stripHtml } from '../lib/format';
+import { simpleTextToCleanHtml } from '../lib/articleFormat';
+import { buildSocialShareUrls, getArticleShareUrl } from '../lib/shareBroadcast';
 import { EditorialImage } from './EditorialImage';
 import { AudioReaderBar } from './AudioReaderBar';
 import { QuoteCardModal } from './QuoteCardModal';
@@ -36,6 +41,7 @@ interface ArticleReaderProps {
   paywallEnabled: boolean;
   ads?: AdSlot[];
   adSettings?: AdNetworkSettings;
+  shareSettings?: ShareSettings;
   onToggleBookmark: (article: Article) => void;
   onOpenArticle: (slug: string) => void;
   onOpenCategory: (categorySlug: string) => void;
@@ -43,7 +49,48 @@ interface ArticleReaderProps {
   onOpenMembership: () => void;
   onOpenIklan?: () => void;
   onOpenRedaksi?: () => void;
+  onCuratedChange?: (isCurated: boolean) => void;
   onBack: () => void;
+}
+
+function ReadAlsoBox({
+  items,
+  onOpenArticle,
+  className = '',
+}: {
+  items: Article[];
+  onOpenArticle: (slug: string) => void;
+  className?: string;
+}) {
+  if (!items.length) return null;
+  return (
+    <aside
+      aria-label="Baca Juga"
+      className={`px-4 py-3.5 rounded-lg bg-[#F8FAFC] dark:bg-[#161A22] border border-neutral-200 dark:border-neutral-800 border-l-[3px] border-l-[#0284C7] space-y-2.5 no-print ${className}`}
+    >
+      <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#0284C7] dark:text-sky-400">
+        <BookOpen className="w-3.5 h-3.5" />
+        <span>Baca Juga</span>
+      </p>
+      <ul className="space-y-2">
+        {items.map((item) => (
+          <li key={item.id} className="flex items-start gap-2">
+            <span
+              className="mt-2 w-1.5 h-1.5 rounded-full bg-[#0284C7] dark:bg-sky-400 shrink-0"
+              aria-hidden="true"
+            />
+            <button
+              type="button"
+              onClick={() => onOpenArticle(item.slug)}
+              className="text-left text-sm sm:text-[15px] font-semibold leading-snug text-[#111318] dark:text-neutral-100 hover:text-[#0284C7] dark:hover:text-sky-400 transition-colors cursor-pointer"
+            >
+              {item.title}
+            </button>
+          </li>
+        ))}
+      </ul>
+    </aside>
+  );
 }
 
 export function ArticleReader({
@@ -53,6 +100,7 @@ export function ArticleReader({
   paywallEnabled,
   ads = [],
   adSettings,
+  shareSettings,
   onToggleBookmark,
   onOpenArticle,
   onOpenCategory,
@@ -60,6 +108,7 @@ export function ArticleReader({
   onOpenMembership,
   onOpenIklan,
   onOpenRedaksi,
+  onCuratedChange,
   onBack,
 }: ArticleReaderProps) {
   const [loading, setLoading] = useState(true);
@@ -71,6 +120,8 @@ export function ArticleReader({
   const [fontScale, setFontScale] = useState<'sm' | 'md' | 'lg'>('md');
   const [focusMode, setFocusMode] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [copiedBroadcast, setCopiedBroadcast] = useState(false);
+  const [showBroadcastPreview, setShowBroadcastPreview] = useState(false);
   const [quoteModalOpen, setQuoteModalOpen] = useState(false);
 
   const [commentName, setCommentName] = useState('');
@@ -133,19 +184,33 @@ export function ArticleReader({
           setReactedType(null);
         }
 
+        const isCuratedArticle = Boolean(art.sourceUrl || art.sourceName);
+        onCuratedChange?.(isCuratedArticle);
+
+        const safeSourceUrl =
+          art.sourceUrl && /^https?:\/\//i.test(art.sourceUrl) ? art.sourceUrl : '';
         const seoTitle = `${art.seo?.title || art.title} — Bergulir.com`;
         const seoDesc = (art.seo?.description || art.excerpt || defaultDesc).slice(0, 160);
-        const canonicalUrl = `${origin}/?artikel=${encodeURIComponent(art.slug)}`;
+        const articleUrl = `${origin}/?artikel=${encodeURIComponent(art.slug)}`;
+        const canonicalUrl = isCuratedArticle && safeSourceUrl ? safeSourceUrl : articleUrl;
         const rawImage = art.seo?.ogImage || art.featuredImage || '/assets/aistudio/cropped-Untitled-design_20260114_220743_0000__1__3a1b2366.png';
         const absoluteImage = /^https?:\/\//i.test(rawImage) ? rawImage : `${origin}${rawImage.startsWith('/') ? '' : '/'}${rawImage}`;
 
         document.title = seoTitle;
         setCanonical(canonicalUrl);
+        if (isCuratedArticle) {
+          setMeta('meta[name="robots"]', 'name', 'robots', 'noindex, nofollow, noarchive');
+          setMeta('meta[name="googlebot-news"]', 'name', 'googlebot-news', 'noindex');
+        } else {
+          setMeta('meta[name="robots"]', 'name', 'robots', 'index, follow');
+          const gbn = document.querySelector('meta[name="googlebot-news"]');
+          if (gbn) gbn.remove();
+        }
         setMeta('meta[name="description"]', 'name', 'description', seoDesc);
         setMeta('meta[property="og:type"]', 'property', 'og:type', 'article');
         setMeta('meta[property="og:title"]', 'property', 'og:title', seoTitle);
         setMeta('meta[property="og:description"]', 'property', 'og:description', seoDesc);
-        setMeta('meta[property="og:url"]', 'property', 'og:url', canonicalUrl);
+        setMeta('meta[property="og:url"]', 'property', 'og:url', articleUrl);
         setMeta('meta[property="og:image"]', 'property', 'og:image', absoluteImage);
         setMeta('meta[name="twitter:title"]', 'name', 'twitter:title', seoTitle);
         setMeta('meta[name="twitter:description"]', 'name', 'twitter:description', seoDesc);
@@ -156,48 +221,60 @@ export function ArticleReader({
         const ldScript = document.createElement('script');
         ldScript.id = 'bergulir-jsonld';
         ldScript.type = 'application/ld+json';
-        const articleSchema = {
-          ...(res.jsonLd && typeof res.jsonLd === 'object' ? res.jsonLd : {}),
-          '@type': 'NewsArticle',
-          headline: art.title,
-          description: seoDesc,
-          image: [absoluteImage],
-          datePublished: art.date,
-          dateModified: art.modified || art.date,
-          mainEntityOfPage: { '@type': 'WebPage', '@id': canonicalUrl },
-          url: canonicalUrl,
-          articleSection: art.category,
-          author: { '@type': 'Person', name: art.author || 'Redaksi Bergulir' },
-          ...(art.editor ? { editor: { '@type': 'Person', name: art.editor } } : {}),
-          ...(art.dateline ? { contentLocation: { '@type': 'Place', name: art.dateline } } : {}),
-          ...(art.sourceUrl && /^https?:\/\//i.test(art.sourceUrl) ? { isBasedOn: art.sourceUrl } : {}),
-          publisher: {
-            '@type': 'NewsMediaOrganization',
-            name: 'Bergulir.com',
-            url: origin,
-            logo: {
-              '@type': 'ImageObject',
-              url: `${origin}/assets/aistudio/cropped-Untitled-design_20260114_220743_0000__1__3a1b2366.png`,
+        if (isCuratedArticle) {
+          ldScript.text = JSON.stringify({
+            '@context': 'https://schema.org',
+            '@type': 'WebPage',
+            name: art.title,
+            description: seoDesc,
+            url: articleUrl,
+            inLanguage: 'id-ID',
+            ...(safeSourceUrl ? { isBasedOn: safeSourceUrl, mainEntityOfPage: safeSourceUrl } : {}),
+            ...(art.sourceName ? { creditText: `Sumber asli: ${art.sourceName}` } : {}),
+          });
+        } else {
+          const articleSchema = {
+            ...(res.jsonLd && typeof res.jsonLd === 'object' ? res.jsonLd : {}),
+            '@type': 'NewsArticle',
+            headline: art.title,
+            description: seoDesc,
+            image: [absoluteImage],
+            datePublished: art.date,
+            dateModified: art.modified || art.date,
+            mainEntityOfPage: { '@type': 'WebPage', '@id': articleUrl },
+            url: articleUrl,
+            articleSection: art.category,
+            author: { '@type': 'Person', name: art.author || 'Redaksi Bergulir' },
+            ...(art.editor ? { editor: { '@type': 'Person', name: art.editor } } : {}),
+            ...(art.dateline ? { contentLocation: { '@type': 'Place', name: art.dateline } } : {}),
+            publisher: {
+              '@type': 'NewsMediaOrganization',
+              name: 'Bergulir.com',
+              url: origin,
+              logo: {
+                '@type': 'ImageObject',
+                url: `${origin}/assets/aistudio/cropped-Untitled-design_20260114_220743_0000__1__3a1b2366.png`,
+              },
             },
-          },
-        };
-        const breadcrumbSchema = {
-          '@type': 'BreadcrumbList',
-          itemListElement: [
-            { '@type': 'ListItem', position: 1, name: 'Beranda', item: origin },
-            {
-              '@type': 'ListItem',
-              position: 2,
-              name: art.category,
-              item: `${origin}/?view=index&kategori=${encodeURIComponent(art.categorySlug)}`,
-            },
-            { '@type': 'ListItem', position: 3, name: art.title, item: canonicalUrl },
-          ],
-        };
-        ldScript.text = JSON.stringify({
-          '@context': 'https://schema.org',
-          '@graph': [articleSchema, breadcrumbSchema],
-        });
+          };
+          const breadcrumbSchema = {
+            '@type': 'BreadcrumbList',
+            itemListElement: [
+              { '@type': 'ListItem', position: 1, name: 'Beranda', item: origin },
+              {
+                '@type': 'ListItem',
+                position: 2,
+                name: art.category,
+                item: `${origin}/?view=index&kategori=${encodeURIComponent(art.categorySlug)}`,
+              },
+              { '@type': 'ListItem', position: 3, name: art.title, item: articleUrl },
+            ],
+          };
+          ldScript.text = JSON.stringify({
+            '@context': 'https://schema.org',
+            '@graph': [articleSchema, breadcrumbSchema],
+          });
+        }
         document.head.appendChild(ldScript);
 
         api.recordView(art.id).catch(() => undefined);
@@ -212,11 +289,15 @@ export function ArticleReader({
 
     return () => {
       active = false;
+      onCuratedChange?.(false);
       const existingLd = document.getElementById('bergulir-jsonld');
       if (existingLd) existingLd.remove();
       const logoAbs = `${origin}/assets/aistudio/cropped-Untitled-design_20260114_220743_0000__1__3a1b2366.png`;
       document.title = defaultTitle;
       setCanonical(`${origin}/`);
+      setMeta('meta[name="robots"]', 'name', 'robots', 'index, follow');
+      const gbn = document.querySelector('meta[name="googlebot-news"]');
+      if (gbn) gbn.remove();
       setMeta('meta[name="description"]', 'name', 'description', defaultDesc);
       setMeta('meta[property="og:type"]', 'property', 'og:type', 'website');
       setMeta('meta[property="og:title"]', 'property', 'og:title', defaultTitle);
@@ -227,7 +308,7 @@ export function ArticleReader({
       setMeta('meta[name="twitter:description"]', 'name', 'twitter:description', defaultDesc);
       setMeta('meta[name="twitter:image"]', 'name', 'twitter:image', logoAbs);
     };
-  }, [slugOrId]);
+  }, [slugOrId, onCuratedChange]);
 
   useEffect(() => {
     const onScroll = () => {
@@ -243,27 +324,87 @@ export function ArticleReader({
     return () => window.removeEventListener('scroll', onScroll);
   }, []);
 
-  const sanitizedHtml = useMemo(() => {
+  const formattedHtml = useMemo(() => {
     if (!article) return '';
-    return DOMPurify.sanitize(article.content, {
+    return simpleTextToCleanHtml(article.content);
+  }, [article]);
+
+  const sanitizedHtml = useMemo(() => {
+    if (!formattedHtml) return '';
+    return DOMPurify.sanitize(formattedHtml, {
       FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed'],
       FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover'],
     });
-  }, [article]);
+  }, [formattedHtml]);
 
   const previewHtml = useMemo(() => {
-    if (!article) return '';
-    const paragraphs = article.content.split(/<\/p>/i);
+    if (!formattedHtml) return '';
+    const paragraphs = formattedHtml.split(/<\/p>/i);
     const sliced = paragraphs.slice(0, 2).join('</p>') + (paragraphs.length > 2 ? '</p>' : '');
     return DOMPurify.sanitize(sliced);
-  }, [article]);
+  }, [formattedHtml]);
+
+  const splitArticle = useMemo(() => {
+    if (!sanitizedHtml || typeof DOMParser === 'undefined') {
+      return { before: sanitizedHtml, after: '', insertedMid: false };
+    }
+    const doc = new DOMParser().parseFromString(sanitizedHtml, 'text/html');
+    const nodes = Array.from(doc.body.children);
+    if (nodes.length < 4) {
+      return { before: sanitizedHtml, after: '', insertedMid: false };
+    }
+    let splitIdx = Math.max(2, Math.floor(nodes.length / 2));
+    // Avoid placing "Baca Juga" immediately after a heading
+    const isHeading = (el: Element | undefined) =>
+      Boolean(el && /^H[1-6]$/.test(el.tagName));
+    if (isHeading(nodes[splitIdx - 1])) {
+      if (splitIdx + 1 < nodes.length) splitIdx += 1;
+      else if (splitIdx - 1 >= 2) splitIdx -= 1;
+    }
+    if (splitIdx >= nodes.length) {
+      return { before: sanitizedHtml, after: '', insertedMid: false };
+    }
+    const before = nodes
+      .slice(0, splitIdx)
+      .map((el) => el.outerHTML)
+      .join('\n');
+    const after = nodes
+      .slice(splitIdx)
+      .map((el) => el.outerHTML)
+      .join('\n');
+    return { before, after, insertedMid: Boolean(before && after) };
+  }, [sanitizedHtml]);
+
+  const topReadAlso = useMemo(() => related.slice(0, 2), [related]);
+  const midReadAlso = useMemo(
+    () => (related.length >= 4 ? related.slice(2, 4) : related.slice(1, 3)),
+    [related]
+  );
+  const bottomReadAlso = useMemo(
+    () => (related.length >= 6 ? related.slice(4, 6) : related.slice(Math.max(0, related.length - 2))),
+    [related]
+  );
 
   const isLocked = Boolean(article?.isPremium && paywallEnabled && !isMember);
+  const isCurated = Boolean(article?.sourceUrl || article?.sourceName);
 
   const shareUrl = useMemo(() => {
     if (!article) return '';
-    return `${window.location.origin}/?artikel=${encodeURIComponent(article.slug)}`;
+    return getArticleShareUrl(article);
   }, [article]);
+
+  const shareBundle = useMemo(() => {
+    if (!article || !shareUrl) {
+      return {
+        broadcast: '',
+        whatsapp: '#',
+        telegram: '#',
+        x: '#',
+        facebook: '#',
+      };
+    }
+    return buildSocialShareUrls(article, shareUrl, shareSettings);
+  }, [article, shareUrl, shareSettings]);
 
   const handleCopyLink = () => {
     if (!shareUrl) return;
@@ -272,12 +413,19 @@ export function ArticleReader({
     setTimeout(() => setCopied(false), 2000);
   };
 
+  const handleCopyBroadcast = () => {
+    if (!shareBundle.broadcast) return;
+    navigator.clipboard?.writeText(shareBundle.broadcast).catch(() => undefined);
+    setCopiedBroadcast(true);
+    setTimeout(() => setCopiedBroadcast(false), 2200);
+  };
+
   const handleNativeShare = async () => {
     if (!article || !navigator.share) return;
     try {
       await navigator.share({
         title: article.title,
-        text: article.excerpt,
+        text: shareBundle.broadcast,
         url: shareUrl,
       });
     } catch {
@@ -362,7 +510,7 @@ export function ArticleReader({
 
   return (
     <article className="relative">
-      <div className="fixed top-[67px] left-0 right-0 h-[3px] z-30 bg-transparent no-print">
+      <div className="fixed top-[59px] md:top-[67px] left-0 right-0 h-[3px] z-30 bg-transparent no-print">
         <div
           className="h-full bergulir-brand-rule transition-[width] duration-100"
           style={{ width: `${readProgress}%` }}
@@ -517,6 +665,8 @@ export function ArticleReader({
                 alt={article.title}
                 category={article.category}
                 priority
+                showFrame={Boolean(article.imageFrame)}
+                frameSize="lg"
                 className="aspect-[16/9] w-full rounded-md"
               />
               {(article.imageCaption || article.photoCredit) && (
@@ -534,11 +684,33 @@ export function ArticleReader({
 
             <AudioReaderBar title={article.title} contentHtml={article.content} />
 
+            {isCurated && (
+              <div className="mb-6 rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/25 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs no-print">
+                <p className="text-emerald-950 dark:text-emerald-200 leading-relaxed">
+                  <strong>Lintas Media Nasional:</strong> Ringkasan kurasi informatif bersumber dari{' '}
+                  <span className="font-semibold">{article.sourceName || 'media partner'}</span>.
+                  Halaman ini tidak diindeks sebagai karya asli Bergulir.com.
+                </p>
+                {article.sourceUrl && /^https?:\/\//i.test(article.sourceUrl) && (
+                  <a
+                    href={article.sourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer nofollow"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#059669] hover:bg-emerald-700 text-white font-semibold whitespace-nowrap shrink-0"
+                  >
+                    <span>Baca Artikel Asli</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+              </div>
+            )}
+
             <AdPlacement
               slot="in_article_top"
               ads={ads}
               adSettings={adSettings}
               isMember={isMember}
+              isCurated={isCurated}
               className="mb-6 no-print"
               onInternalAction={(target) => {
                 if (target === 'membership') onOpenMembership();
@@ -546,6 +718,14 @@ export function ArticleReader({
                 else onOpenIklan?.();
               }}
             />
+
+            {!isLocked && topReadAlso.length > 0 && (
+              <ReadAlsoBox
+                items={topReadAlso}
+                onOpenArticle={onOpenArticle}
+                className="mb-6 max-w-[68ch]"
+              />
+            )}
 
             {isLocked ? (
               <div className="relative">
@@ -572,10 +752,27 @@ export function ArticleReader({
                 </div>
               </div>
             ) : (
-              <div
-                className={`bergulir-prose max-w-[68ch] ${fontSizeClass}`}
-                dangerouslySetInnerHTML={{ __html: sanitizedHtml }}
-              />
+              <div className="max-w-[68ch]">
+                <div
+                  className={`bergulir-prose max-w-none ${fontSizeClass}`}
+                  dangerouslySetInnerHTML={{ __html: splitArticle.before }}
+                />
+
+                {splitArticle.insertedMid && midReadAlso.length > 0 && (
+                  <ReadAlsoBox
+                    items={midReadAlso}
+                    onOpenArticle={onOpenArticle}
+                    className="my-7"
+                  />
+                )}
+
+                {splitArticle.after && (
+                  <div
+                    className={`bergulir-prose bergulir-prose-cont max-w-none ${fontSizeClass}`}
+                    dangerouslySetInnerHTML={{ __html: splitArticle.after }}
+                  />
+                )}
+              </div>
             )}
 
             {!isLocked && (article.sourceName || article.sourceUrl) && (
@@ -602,6 +799,7 @@ export function ArticleReader({
               ads={ads}
               adSettings={adSettings}
               isMember={isMember}
+              isCurated={isCurated}
               className="mt-8 no-print"
               onInternalAction={(target) => {
                 if (target === 'membership') onOpenMembership();
@@ -610,26 +808,12 @@ export function ArticleReader({
               }}
             />
 
-            {!isLocked && related.length > 1 && (
-              <div className="mt-8 pl-4 border-l-[3px] border-[#0284C7] space-y-2.5 no-print">
-                <p className="inline-flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-[#0284C7] dark:text-sky-400">
-                  <BookOpen className="w-3.5 h-3.5" />
-                  <span>Baca Juga</span>
-                </p>
-                <ul className="space-y-2">
-                  {related.slice(1, 3).map((item) => (
-                    <li key={item.id}>
-                      <button
-                        type="button"
-                        onClick={() => onOpenArticle(item.slug)}
-                        className="text-left text-sm font-semibold text-[#111318] dark:text-neutral-100 hover:text-[#0284C7] dark:hover:text-sky-400 transition-colors cursor-pointer"
-                      >
-                        {item.title}
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              </div>
+            {!isLocked && bottomReadAlso.length > 0 && (
+              <ReadAlsoBox
+                items={bottomReadAlso}
+                onOpenArticle={onOpenArticle}
+                className="mt-8 max-w-[68ch]"
+              />
             )}
 
             {article.tags && article.tags.length > 0 && (
@@ -650,63 +834,102 @@ export function ArticleReader({
               </div>
             )}
 
-            <div className="mt-8 py-5 border-y border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-4 no-print">
-              <div className="flex items-center gap-2 text-sm font-medium text-slate-700 dark:text-slate-300">
-                <Share2 className="w-4 h-4 text-[#0E7490] dark:text-cyan-400" />
-                <span>Bagikan artikel</span>
+            <div className="mt-8 rounded-2xl border border-neutral-200 dark:border-neutral-800 bg-[#F8FAFC] dark:bg-[#14171D] p-4 sm:p-5 space-y-4 no-print">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-sm font-bold text-[#111318] dark:text-white">
+                  <Share2 className="w-4 h-4 text-[#0284C7] dark:text-sky-400" />
+                  <span>Bagikan &amp; Broadcast Berita</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowBroadcastPreview((prev) => !prev)}
+                  className="text-xs font-semibold text-[#0284C7] dark:text-sky-400 hover:underline cursor-pointer"
+                >
+                  {showBroadcastPreview ? 'Sembunyikan Pratinjau' : 'Lihat Pratinjau Pesan'}
+                </button>
               </div>
-              <div className="flex flex-wrap items-center gap-2">
+
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
+                <a
+                  href={shareBundle.whatsapp}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 text-xs font-semibold rounded-xl bg-[#059669] hover:bg-emerald-700 text-white transition-colors"
+                >
+                  <MessageCircle className="w-3.5 h-3.5" />
+                  <span>WhatsApp</span>
+                </a>
+                <a
+                  href={shareBundle.telegram}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 text-xs font-semibold rounded-xl bg-[#0088cc] hover:bg-sky-700 text-white transition-colors"
+                >
+                  <Send className="w-3.5 h-3.5" />
+                  <span>Telegram</span>
+                </a>
+                <a
+                  href={shareBundle.facebook}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 text-xs font-semibold rounded-xl bg-[#1877F2] hover:bg-blue-700 text-white transition-colors"
+                >
+                  <span>Facebook</span>
+                </a>
+                <a
+                  href={shareBundle.x}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 text-xs font-semibold rounded-xl bg-[#111318] dark:bg-neutral-700 hover:bg-neutral-800 text-white transition-colors"
+                >
+                  <span>X</span>
+                </a>
                 {typeof navigator !== 'undefined' && typeof navigator.share === 'function' && (
                   <button
                     type="button"
                     onClick={handleNativeShare}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-md bg-[#0284C7] hover:bg-[#0369A1] text-white cursor-pointer"
+                    className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 text-xs font-semibold rounded-xl bg-[#0284C7] hover:bg-[#0369A1] text-white cursor-pointer"
                   >
                     <Share2 className="w-3.5 h-3.5" />
-                    Bagikan
+                    <span>Lainnya</span>
                   </button>
                 )}
                 <button
                   type="button"
-                  onClick={() => setQuoteModalOpen(true)}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
+                  onClick={handleCopyBroadcast}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 text-xs font-semibold rounded-xl border border-[#0284C7]/40 bg-white dark:bg-[#1B1F27] text-[#0284C7] dark:text-sky-300 hover:bg-sky-50 dark:hover:bg-sky-950/30 cursor-pointer transition-colors"
                 >
-                  <Quote className="w-3.5 h-3.5" />
-                  Kartu Kutipan
+                  {copiedBroadcast ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                  <span>{copiedBroadcast ? 'Broadcast Disalin' : 'Salin Broadcast'}</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleCopyLink}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md border border-neutral-300 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer"
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 text-xs font-medium rounded-xl border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#1B1F27] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer transition-colors"
                 >
                   {copied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Link2 className="w-3.5 h-3.5" />}
-                  {copied ? 'Disalin' : 'Salin Link'}
+                  <span>{copied ? 'Link Disalin' : 'Salin Link'}</span>
                 </button>
-                <a
-                  href={`https://wa.me/?text=${encodeURIComponent(`${article.title} — ${shareUrl}`)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 text-xs font-semibold rounded-md bg-[#059669] hover:bg-emerald-700 text-white"
+                <button
+                  type="button"
+                  onClick={() => setQuoteModalOpen(true)}
+                  className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 sm:py-2 text-xs font-medium rounded-xl border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#1B1F27] text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer transition-colors"
                 >
-                  WhatsApp
-                </a>
-                <a
-                  href={`https://twitter.com/intent/tweet?text=${encodeURIComponent(article.title)}&url=${encodeURIComponent(shareUrl)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 text-xs font-semibold rounded-md bg-[#111318] dark:bg-neutral-700 hover:bg-neutral-800 text-white"
-                >
-                  X
-                </a>
-                <a
-                  href={`https://www.facebook.com/sharer/sharer.php?u=${encodeURIComponent(shareUrl)}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="px-3 py-1.5 text-xs font-semibold rounded-md bg-[#0284C7] hover:bg-[#0369A1] text-white"
-                >
-                  Facebook
-                </a>
+                  <Quote className="w-3.5 h-3.5" />
+                  <span>Kartu Kutipan</span>
+                </button>
               </div>
+
+              {showBroadcastPreview && (
+                <div className="rounded-xl border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-[#0F1E1A] p-3.5 sm:p-4 space-y-2">
+                  <p className="text-[11px] font-semibold uppercase tracking-wider text-[#059669] dark:text-emerald-400">
+                    Pratinjau Pesan Broadcast
+                  </p>
+                  <pre className="whitespace-pre-wrap break-words font-sans text-xs sm:text-[13px] leading-relaxed text-neutral-800 dark:text-neutral-200">
+                    {shareBundle.broadcast}
+                  </pre>
+                </div>
+              )}
             </div>
 
             <div className="mt-8 p-5 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-[#F6F7F9] dark:bg-[#14171D] no-print">
@@ -764,6 +987,8 @@ export function ArticleReader({
                         src={related[0].featuredImage}
                         alt={related[0].title}
                         category={related[0].category}
+                        showFrame={Boolean(related[0].imageFrame)}
+                        frameSize="md"
                         className="aspect-[16/9] w-full rounded-md"
                         imgClassName="group-hover:scale-105"
                       />
@@ -889,6 +1114,8 @@ export function ArticleReader({
                           src={item.featuredImage}
                           alt={item.title}
                           category={item.category}
+                          showFrame={Boolean(item.imageFrame)}
+                          frameSize="sm"
                           className="aspect-[4/3] w-full rounded"
                           imgClassName="group-hover:scale-105"
                         />
@@ -902,6 +1129,7 @@ export function ArticleReader({
                   ads={ads}
                   adSettings={adSettings}
                   isMember={isMember}
+                  isCurated={isCurated}
                   onInternalAction={(target) => {
                     if (target === 'membership') onOpenMembership();
                     else if (target === 'redaksi') onOpenRedaksi?.();

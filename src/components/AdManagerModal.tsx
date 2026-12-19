@@ -53,7 +53,7 @@ export function createEmptyAdDraft(adType: AdType = 'direct', slot = 'header_lea
     targetUrl: 'https://',
     imageUrl: '',
     sizeLabel: def.recommendedSize,
-    priceLabel: adType === 'direct' ? 'Rp 2.500.000 / bulan' : 'CPC / CPM',
+    priceLabel: adType === 'direct' ? 'Rp 100.000 / bulan' : 'CPC / CPM',
     sponsorName: '',
     expiresAt: '',
   };

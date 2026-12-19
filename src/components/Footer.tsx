@@ -90,6 +90,15 @@ export function Footer({ categories, pages, onNavigate }: FooterProps) {
               <li>
                 <button
                   type="button"
+                  onClick={() => onNavigate('index', { category: 'semua' })}
+                  className="hover:text-[#0284C7] dark:hover:text-sky-400 transition-colors cursor-pointer"
+                >
+                  Indeks Berita
+                </button>
+              </li>
+              <li>
+                <button
+                  type="button"
                   onClick={() => onNavigate('redaksi')}
                   className="hover:text-[#0284C7] dark:hover:text-sky-400 transition-colors cursor-pointer"
                 >

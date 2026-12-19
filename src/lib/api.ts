@@ -15,6 +15,13 @@ import type {
   Poll,
   PostsResponse,
   ReaderComment,
+  ScrapedArticleResult,
+  ScrapedFeedItem,
+  ScraperAutoConfig,
+  ScraperAutoRunResponse,
+  ScraperAutoStatusResponse,
+  ScraperPreset,
+  ShareSettings,
   SyncReport,
   TaxonomyItem,
 } from '../types';
@@ -76,6 +83,7 @@ export const api = {
     page?: number;
     limit?: number;
     month?: string;
+    curated?: boolean | string;
   }) => {
     const sp = new URLSearchParams();
     Object.entries(params).forEach(([k, v]) => {
@@ -330,4 +338,66 @@ export const api = {
     }),
 
   getAuditLogs: () => requestJson<AuditLogEntry[]>('/api/admin/audit-logs'),
+
+  getScraperPresets: () => requestJson<{ presets: ScraperPreset[] }>('/api/scraper/presets'),
+
+  fetchScraperFeed: (payload: { feedUrl: string; limit?: number }) =>
+    requestJson<{ sourceName: string; feedTitle: string; feedUrl: string; items: ScrapedFeedItem[] }>(
+      '/api/scraper/fetch-feed',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      }
+    ),
+
+  fetchScraperArticle: (payload: {
+    url: string;
+    sourceName?: string;
+    title?: string;
+    excerpt?: string;
+    imageUrl?: string;
+    pubDate?: string;
+  }) =>
+    requestJson<ScrapedArticleResult>('/api/scraper/fetch-article', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  importScrapedArticle: (payload: {
+    title: string;
+    excerpt: string;
+    plainContent: string;
+    featuredImage?: string;
+    sourceName: string;
+    sourceUrl: string;
+    publishedAt?: string;
+    category?: string;
+    status?: 'draft' | 'published';
+    imageFrame?: boolean;
+  }) =>
+    requestJson<Article>('/api/scraper/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  getScraperAutoConfig: () => requestJson<ScraperAutoStatusResponse>('/api/scraper/auto-config'),
+
+  updateScraperAutoConfig: (payload: Partial<Pick<ScraperAutoConfig, 'enabled' | 'intervalMinutes' | 'maxPerFeedPerRun' | 'autoPublish' | 'autoFrame' | 'presetIds'>>) =>
+    requestJson<ScraperAutoStatusResponse>('/api/scraper/auto-config', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
+
+  runScraperAutoNow: () =>
+    requestJson<ScraperAutoRunResponse>('/api/scraper/auto-run', {
+      method: 'POST',
+    }),
+
+  getShareSettings: () => requestJson<ShareSettings>('/api/share-settings'),
+
+  updateShareSettings: (payload: Partial<ShareSettings>) =>
+    requestJson<ShareSettings>('/api/share-settings', {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
 };

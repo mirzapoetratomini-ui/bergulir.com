@@ -44,6 +44,7 @@ import { TrendingTopicsBar } from './components/TrendingTopicsBar';
 import { CommunityGrowthBanner, MobileSwipeStories } from './components/VisitorGrowthSection';
 import { AdPlacement } from './components/AdPlacement';
 import { AdminAuthGate } from './components/AdminAuthGate';
+import { NationalMediaSection } from './components/NationalMediaSection';
 
 const BOOKMARKS_KEY = 'bergulir_bookmarks_v1';
 const HISTORY_KEY = 'bergulir_history_v1';
@@ -73,6 +74,7 @@ export default function App() {
 
   const [bootstrap, setBootstrap] = useState<BootstrapData | null>(null);
   const [homePosts, setHomePosts] = useState<Article[]>([]);
+  const [curatedHeroPosts, setCuratedHeroPosts] = useState<Article[]>([]);
   const [popularPosts, setPopularPosts] = useState<Article[]>([]);
   const [tounaPosts, setTounaPosts] = useState<Article[]>([]);
   const [pemerintahanPosts, setPemerintahanPosts] = useState<Article[]>([]);
@@ -110,6 +112,7 @@ export default function App() {
   const [adminUser, setAdminUser] = useState<AdminUser | null>(null);
   const [authChecking, setAuthChecking] = useState(false);
   const [authNeedsSetup, setAuthNeedsSetup] = useState(false);
+  const [viewingCurated, setViewingCurated] = useState(false);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -189,8 +192,9 @@ export default function App() {
   }, []);
 
   const loadHomeCore = useCallback(async () => {
-    const [latestRes, popRes, tounaRes, pemRes, hukRes, pendRes, pemuRes, ekoRes] = await Promise.all([
-      api.getPosts({ status: 'published', sort: 'newest', limit: 16, page: 1 }),
+    const [latestRes, curatedHeroRes, popRes, tounaRes, pemRes, hukRes, pendRes, pemuRes, ekoRes] = await Promise.all([
+      api.getPosts({ status: 'published', curated: 'false', sort: 'newest', limit: 16, page: 1 }),
+      api.getPosts({ status: 'published', curated: 'true', sort: 'newest', limit: 3, page: 1 }),
       api.getPosts({ status: 'published', sort: 'popular', limit: 6, page: 1 }),
       api.getPosts({ status: 'published', category: 'tojo-una-una', sort: 'newest', limit: 4, page: 1 }),
       api.getPosts({ status: 'published', category: 'pemerintahan', sort: 'newest', limit: 2, page: 1 }),
@@ -209,6 +213,7 @@ export default function App() {
     };
 
     setHomePosts(dedupeById(latestRes.items));
+    setCuratedHeroPosts(dedupeById(curatedHeroRes.items));
     setPopularPosts(dedupeById(popRes.items));
     setTounaPosts(dedupeById(tounaRes.items));
     setPemerintahanPosts(dedupeById([...pemRes.items, ...hukRes.items]).slice(0, 4));
@@ -392,8 +397,8 @@ export default function App() {
   };
 
   const leadArticle = homePosts[0];
-  const heroSideArticles = homePosts.slice(1, 4);
-  const spotlightRow = homePosts.slice(4, 7);
+  const heroSideArticles = curatedHeroPosts.length > 0 ? curatedHeroPosts : homePosts.slice(1, 4);
+  const spotlightRow = curatedHeroPosts.length > 0 ? homePosts.slice(1, 4) : homePosts.slice(4, 7);
   const tickerArticles = homePosts.slice(0, 8);
   const allAds = bootstrap?.ads || [];
   const adSettings = bootstrap?.adSettings || bootstrap?.meta?.adSettings;
@@ -405,6 +410,7 @@ export default function App() {
     const pubId = (adSettings?.adsensePublisherId || '').trim();
     const shouldLoad =
       view !== 'studio' &&
+      !(view === 'article' && viewingCurated) &&
       Boolean(adSettings?.adsenseEnabled) &&
       /^ca-pub-\d{10,20}$/.test(pubId) &&
       !(adSettings?.hideForMembers !== false && Boolean(member));
@@ -422,7 +428,7 @@ export default function App() {
     script.setAttribute('data-client', pubId);
     script.src = `https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${encodeURIComponent(pubId)}`;
     document.head.appendChild(script);
-  }, [view, adSettings?.adsenseEnabled, adSettings?.adsensePublisherId, adSettings?.hideForMembers, member]);
+  }, [view, viewingCurated, adSettings?.adsenseEnabled, adSettings?.adsensePublisherId, adSettings?.hideForMembers, member]);
 
   const handleAdInternalAction = useCallback(
     (target: 'iklan' | 'redaksi' | 'membership') => {
@@ -445,60 +451,68 @@ export default function App() {
   return (
     <div
       className={`min-h-screen flex flex-col bg-white dark:bg-[#0E1015] text-[#111318] dark:text-[#F4F5F7] transition-colors ${
-        view === 'studio' ? '' : 'pb-16 md:pb-0'
+        view === 'studio' ? '' : 'pb-24 md:pb-0'
       }`}
     >
-      {view !== 'studio' && <Header currentView={view} onNavigate={navigate} />}
+      {view !== 'studio' && (
+        <Header
+          currentView={view}
+          dark={dark}
+          onToggleDark={() => setDark((d) => !d)}
+          onOpenSearch={() => setSearchOpen(true)}
+          onNavigate={navigate}
+        />
+      )}
 
       {view !== 'studio' && (
-        <div className="border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0E1015] no-print">
-          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-10 flex items-center justify-between gap-4 text-xs">
-            <div className="flex items-center gap-5 overflow-x-auto min-w-0 py-1">
+        <div className="border-b border-neutral-200/80 dark:border-neutral-800/80 bg-white dark:bg-[#0E1015] no-print">
+          <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-11 md:h-10 flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2 md:gap-5 overflow-x-auto min-w-0 py-1 no-scrollbar">
               <span className="hidden lg:inline text-neutral-500 dark:text-neutral-400 whitespace-nowrap shrink-0">
                 {formatTodayIndonesian()}
               </span>
               <span className="hidden lg:inline text-neutral-200 dark:text-neutral-800" aria-hidden="true">|</span>
-              {visibleCategories.slice(0, 8).map((cat) => (
+              {visibleCategories.map((cat) => (
                 <button
                   key={cat.id}
                   type="button"
                   onClick={() => navigate('index', { category: cat.slug })}
-                  className="font-medium text-neutral-600 dark:text-neutral-300 hover:text-[#0284C7] dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="px-2.5 py-1 md:p-0 rounded-full md:rounded-none bg-neutral-100/90 dark:bg-neutral-800/80 md:bg-transparent md:dark:bg-transparent font-medium text-neutral-700 dark:text-neutral-200 hover:text-[#0284C7] dark:hover:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 md:hover:bg-transparent transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {cat.name}
                 </button>
               ))}
             </div>
 
-            <div className="flex items-center gap-3 shrink-0 pl-2">
+            <div className="flex items-center gap-3 shrink-0 pl-1">
               <button
                 type="button"
                 onClick={() => setSearchOpen(true)}
-                className="inline-flex items-center gap-1.5 text-neutral-600 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white cursor-pointer whitespace-nowrap"
+                className="hidden md:inline-flex items-center gap-1.5 text-neutral-600 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white cursor-pointer whitespace-nowrap"
                 aria-label="Cari berita"
               >
                 <Search className="w-3.5 h-3.5" />
-                <span className="hidden sm:inline">Cari</span>
+                <span>Cari</span>
               </button>
 
-              <span className="text-neutral-200 dark:text-neutral-800" aria-hidden="true">|</span>
+              <span className="hidden md:inline text-neutral-200 dark:text-neutral-800" aria-hidden="true">|</span>
 
               <button
                 type="button"
                 onClick={() => setDark((d) => !d)}
-                className="inline-flex items-center gap-1.5 text-neutral-600 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white cursor-pointer whitespace-nowrap"
+                className="hidden md:inline-flex items-center gap-1.5 text-neutral-600 dark:text-neutral-300 hover:text-neutral-950 dark:hover:text-white cursor-pointer whitespace-nowrap"
                 aria-label={dark ? 'Gunakan mode terang' : 'Gunakan mode gelap'}
               >
                 {dark ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
-                <span className="hidden sm:inline">{dark ? 'Terang' : 'Gelap'}</span>
+                <span>{dark ? 'Terang' : 'Gelap'}</span>
               </button>
 
-              <span className="text-neutral-200 dark:text-neutral-800" aria-hidden="true">|</span>
+              <span className="hidden md:inline text-neutral-200 dark:text-neutral-800" aria-hidden="true">|</span>
 
               <button
                 type="button"
                 onClick={() => setMembershipOpen(true)}
-                className="inline-flex items-center gap-1.5 font-semibold text-[#0284C7] dark:text-sky-400 hover:underline cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1 px-2.5 py-1 md:p-0 rounded-full md:rounded-none bg-sky-50 dark:bg-sky-950/40 md:bg-transparent md:dark:bg-transparent font-semibold text-[#0284C7] dark:text-sky-400 hover:underline cursor-pointer whitespace-nowrap"
               >
                 <Crown className="w-3.5 h-3.5" />
                 <span>{member ? 'Plus Aktif' : 'Plus'}</span>
@@ -579,6 +593,8 @@ export default function App() {
                         alt={leadArticle.title}
                         category={leadArticle.category}
                         priority
+                        showFrame={Boolean(leadArticle.imageFrame)}
+                        frameSize="lg"
                         className="aspect-[16/9] w-full"
                         imgClassName="group-hover:scale-[1.03]"
                       />
@@ -651,10 +667,10 @@ export default function App() {
                       </h2>
                       <button
                         type="button"
-                        onClick={() => navigate('index')}
+                        onClick={() => navigate('index', { category: 'nasional' })}
                         className="inline-flex items-center gap-1 text-xs font-semibold text-[#0284C7] dark:text-sky-400 hover:underline cursor-pointer"
                       >
-                        Indeks
+                        Nasional
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
                     </div>
@@ -672,14 +688,24 @@ export default function App() {
                                 src={art.featuredImage}
                                 alt={art.title}
                                 category={art.category}
+                                showFrame={Boolean(art.imageFrame)}
+                                frameSize="sm"
                                 className="aspect-[16/9] w-full"
                                 imgClassName="group-hover:scale-105"
                               />
                             </button>
                             <div className="col-span-7 space-y-1.5">
-                              <p className="text-[11px] font-semibold text-[#0284C7] dark:text-sky-400">
-                                {art.category}
-                                <span className="text-neutral-400 font-normal mx-1.5">·</span>
+                              <p className="text-[11px] font-semibold text-[#0284C7] dark:text-sky-400 flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+                                <span>{art.category}</span>
+                                {art.sourceName && (
+                                  <>
+                                    <span className="text-neutral-400 font-normal">·</span>
+                                    <span className="text-[#059669] dark:text-emerald-400 font-medium">
+                                      {art.sourceName}
+                                    </span>
+                                  </>
+                                )}
+                                <span className="text-neutral-400 font-normal">·</span>
                                 <span className="text-neutral-500 dark:text-neutral-400 font-normal">
                                   {formatShortDate(art.date)}
                                 </span>
@@ -715,6 +741,8 @@ export default function App() {
                           src={art.featuredImage}
                           alt={art.title}
                           category={art.category}
+                          showFrame={Boolean(art.imageFrame)}
+                          frameSize="sm"
                           className="aspect-[16/9] w-full"
                           imgClassName="group-hover:scale-105"
                         />
@@ -850,6 +878,8 @@ export default function App() {
                                       src={first.featuredImage}
                                       alt={first.title}
                                       category={first.category}
+                                      showFrame={Boolean(first.imageFrame)}
+                                      frameSize="md"
                                       className="aspect-[16/9] w-full"
                                       imgClassName="group-hover:scale-105"
                                     />
@@ -899,6 +929,11 @@ export default function App() {
                 )}
               </div>
             </section>
+
+            <NationalMediaSection
+              onOpenArticle={openArticle}
+              onOpenIndex={(categorySlug) => navigate('index', { category: categorySlug })}
+            />
 
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 empty:hidden">
               <AdPlacement
@@ -983,6 +1018,8 @@ export default function App() {
                             src={item.featuredImage}
                             alt={item.title}
                             category={item.category}
+                            showFrame={Boolean(item.imageFrame)}
+                            frameSize="sm"
                             className="aspect-[16/9] w-full"
                             imgClassName="group-hover:scale-105"
                           />
@@ -991,6 +1028,12 @@ export default function App() {
                         <div className="sm:col-span-8 flex flex-col">
                           <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 mb-1.5">
                             <span className="font-semibold text-[#0284C7] dark:text-sky-400">{item.category}</span>
+                            {item.sourceName && (
+                              <>
+                                <span aria-hidden="true">·</span>
+                                <span className="font-medium text-[#059669] dark:text-emerald-400">{item.sourceName}</span>
+                              </>
+                            )}
                             <span aria-hidden="true">·</span>
                             <span>{formatIndonesianDate(item.date)}</span>
                             <span aria-hidden="true">·</span>
@@ -1172,6 +1215,7 @@ export default function App() {
             paywallEnabled={paywallEnabled}
             ads={allAds}
             adSettings={adSettings}
+            shareSettings={bootstrap?.shareSettings || bootstrap?.meta?.shareSettings}
             onToggleBookmark={toggleBookmark}
             onOpenArticle={(slug) => openArticle(slug)}
             onOpenCategory={(catSlug) => navigate('index', { category: catSlug })}
@@ -1179,6 +1223,7 @@ export default function App() {
             onOpenMembership={() => setMembershipOpen(true)}
             onOpenIklan={() => navigate('iklan')}
             onOpenRedaksi={() => navigate('redaksi')}
+            onCuratedChange={setViewingCurated}
             onBack={() => navigate('home')}
           />
         )}
@@ -1303,12 +1348,20 @@ export default function App() {
                           src={item.featuredImage}
                           alt={item.title}
                           category={item.category}
+                          showFrame={Boolean(item.imageFrame)}
+                          frameSize="sm"
                           className="aspect-[16/9] w-full"
                           imgClassName="group-hover:scale-105"
                         />
                       </button>
-                      <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 mb-1.5">
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 mb-1.5">
                         <span className="font-semibold text-[#0284C7] dark:text-sky-400">{item.category}</span>
+                        {item.sourceName && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="font-medium text-[#059669] dark:text-emerald-400">{item.sourceName}</span>
+                          </>
+                        )}
                         <span aria-hidden="true">·</span>
                         <span>{formatShortDate(item.date)}</span>
                         <span aria-hidden="true">·</span>
@@ -1383,6 +1436,8 @@ export default function App() {
                           src={item.featuredImage}
                           alt={item.title}
                           category={item.category}
+                          showFrame={Boolean(item.imageFrame)}
+                          frameSize="sm"
                           className="aspect-[16/9] w-full"
                         />
                       </button>
@@ -1460,12 +1515,43 @@ export default function App() {
               <ArrowLeft className="w-4 h-4" />
               <span>Kembali ke Beranda</span>
             </button>
+
+            <div className="flex flex-wrap items-center gap-2 mb-6 pb-4 border-b border-neutral-200 dark:border-neutral-800">
+              {[
+                { label: 'Pedoman Media Siber', slug: 'pedoman-media-siber', type: 'page' as const },
+                { label: 'Kode Etik', slug: 'kode-etik', type: 'page' as const },
+                { label: 'Indeks', slug: 'indeks', type: 'index' as const },
+                { label: 'Privacy Policy', slug: 'privacy-policy-2', type: 'page' as const },
+                { label: 'Disclaimer', slug: 'disclaimer', type: 'page' as const },
+              ].map((item) => {
+                const isActive = item.type === 'page' && activePageSlug === item.slug;
+                return (
+                  <button
+                    key={item.slug}
+                    type="button"
+                    onClick={() =>
+                      item.type === 'index'
+                        ? navigate('index', { category: 'semua' })
+                        : navigate('page', { pageSlug: item.slug })
+                    }
+                    className={`px-3 py-1.5 text-xs font-semibold rounded-md border transition-colors cursor-pointer ${
+                      isActive
+                        ? 'border-[#0284C7] bg-[#0284C7] text-white'
+                        : 'border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:border-[#0284C7]'
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
             <h1 className="text-3xl sm:text-4xl font-bold tracking-[-0.025em] text-[#111318] dark:text-white pb-6 border-b border-neutral-200 dark:border-neutral-800 mb-8">
               {activePage?.title || 'Halaman'}
             </h1>
             {activePage?.content ? (
               <div
-                className="bergulir-prose max-w-none"
+                className="bergulir-prose bergulir-prose-cont max-w-none"
                 dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(activePage.content) }}
               />
             ) : (
@@ -1641,6 +1727,7 @@ export default function App() {
               ads={allAds}
               adSettings={adSettings}
               isMember={Boolean(member)}
+              isCurated={view === 'article' && viewingCurated}
               onInternalAction={handleAdInternalAction}
             />
           </div>
@@ -1654,6 +1741,7 @@ export default function App() {
             ads={allAds}
             adSettings={adSettings}
             isMember={Boolean(member)}
+            isCurated={view === 'article' && viewingCurated}
             onInternalAction={handleAdInternalAction}
           />
         </>

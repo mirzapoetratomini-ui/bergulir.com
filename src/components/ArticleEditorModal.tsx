@@ -20,7 +20,6 @@ import {
   Quote,
   Sparkles,
   Trash2,
-  Underline,
   Upload,
   UserCheck,
   UserPen,
@@ -28,6 +27,13 @@ import {
 } from 'lucide-react';
 import type { Article, TaxonomyItem } from '../types';
 import { resolveMediaUrl, slugify, stripHtml } from '../lib/format';
+import {
+  extractFirstParagraphExcerpt,
+  htmlToSimpleText,
+  looksLikeRawHtml,
+  simpleTextToCleanHtml,
+} from '../lib/articleFormat';
+import { BergulirPhotoFrame } from './BergulirPhotoFrame';
 
 export interface ArticleEditorDraft {
   id?: string;
@@ -45,6 +51,7 @@ export interface ArticleEditorDraft {
   featuredImage: string;
   imageCaption: string;
   photoCredit: string;
+  imageFrame: boolean;
   tagsText: string;
   status: 'published' | 'draft';
   sticky: boolean;
@@ -75,10 +82,11 @@ export function createEmptyArticleDraft(
     sourceUrl: '',
     dateline: '',
     excerpt: '',
-    content: '<p>Tulis paragraf pembuka berita di sini…</p>',
+    content: '',
     featuredImage: '',
     imageCaption: '',
     photoCredit: '',
+    imageFrame: true,
     tagsText: '',
     status: 'published',
     sticky: false,
@@ -106,10 +114,11 @@ export function articleToEditorDraft(article: Article): ArticleEditorDraft {
     sourceUrl: article.sourceUrl || '',
     dateline: article.dateline || '',
     excerpt: article.excerpt || '',
-    content: article.content || '',
+    content: htmlToSimpleText(article.content || ''),
     featuredImage: article.featuredImage || '',
     imageCaption: article.imageCaption || '',
     photoCredit: article.photoCredit || '',
+    imageFrame: Boolean(article.imageFrame),
     tagsText: (article.tags || []).map((t) => t.name).join(', '),
     status: article.status,
     sticky: Boolean(article.sticky),
@@ -158,6 +167,7 @@ export function ArticleEditorModal({
   const [previewMode, setPreviewMode] = useState(false);
   const [uploadError, setUploadError] = useState('');
   const [formError, setFormError] = useState('');
+  const [cleanNotice, setCleanNotice] = useState('');
   const [insertPopover, setInsertPopover] = useState<'none' | 'link' | 'image' | 'related'>('none');
   const [linkUrl, setLinkUrl] = useState('');
   const [linkText, setLinkText] = useState('');
@@ -169,8 +179,13 @@ export function ArticleEditorModal({
   const contentAreaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
+  const formattedHtml = useMemo(
+    () => simpleTextToCleanHtml(draft.content),
+    [draft.content]
+  );
+
   const stats = useMemo(() => {
-    const plain = stripHtml(draft.content);
+    const plain = stripHtml(formattedHtml);
     const words = plain ? plain.split(/\s+/).filter(Boolean).length : 0;
     const readMin = Math.max(1, Math.round(words / 200));
     const tagsList = draft.tagsText
@@ -207,12 +222,17 @@ export function ArticleEditorModal({
     ];
     const score = Math.round((checks.filter((c) => c.ok).length / checks.length) * 100);
     return { words, readMin, tagsList, checks, score };
-  }, [draft]);
+  }, [draft, formattedHtml]);
 
   const sourceUrlValid = isValidHttpUrl(draft.sourceUrl);
   const featuredImgValid = isSafeImageInput(draft.featuredImage);
 
-  const insertHtml = (snippet: string, wrapBefore?: string, wrapAfter?: string) => {
+  const showCleanFeedback = (msg: string) => {
+    setCleanNotice(msg);
+    setTimeout(() => setCleanNotice(''), 2800);
+  };
+
+  const insertSnippet = (snippet: string, wrapBefore?: string, wrapAfter?: string) => {
     const el = contentAreaRef.current;
     if (!el) {
       onChange((prev) => ({ ...prev, content: prev.content + snippet }));
@@ -234,26 +254,46 @@ export function ArticleEditorModal({
     });
   };
 
+  const handleCleanFormat = () => {
+    const cleaned = htmlToSimpleText(draft.content);
+    onChange((prev) => ({ ...prev, content: cleaned }));
+    showCleanFeedback('Teks berhasil dirapikan tanpa kode HTML.');
+  };
+
+  const handleContentPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedText = e.clipboardData.getData('text/plain');
+    if (!pastedText || !looksLikeRawHtml(pastedText)) return;
+    e.preventDefault();
+    const cleaned = htmlToSimpleText(pastedText);
+    const el = e.currentTarget;
+    const start = el.selectionStart;
+    const end = el.selectionEnd;
+    const next = draft.content.slice(0, start) + cleaned + draft.content.slice(end);
+    onChange((prev) => ({ ...prev, content: next }));
+    showCleanFeedback('Kode HTML dari teks tempelan dibersihkan otomatis.');
+    requestAnimationFrame(() => {
+      const cursor = start + cleaned.length;
+      el.setSelectionRange(cursor, cursor);
+    });
+  };
+
   const handleInsertDateline = () => {
     const loc = (draft.dateline || 'AMPANA').trim().toUpperCase();
-    const prefix = `<p><strong>${loc}, Bergulir.com — </strong>`;
-    if (draft.content.trim().toLowerCase().startsWith('<p><strong>' + loc.toLowerCase())) {
+    const prefix = `${loc}, Bergulir.com — `;
+    if (draft.content.trim().toLowerCase().startsWith(loc.toLowerCase() + ', bergulir.com')) {
       return;
     }
-    const strippedStart = draft.content.replace(/^\s*<p>/i, '');
+    const cleanedStart = htmlToSimpleText(draft.content).replace(/^\s+/, '');
     onChange((prev) => ({
       ...prev,
       dateline: loc,
-      content: `${prefix}${strippedStart}`,
+      content: `${prefix}${cleanedStart}`,
     }));
   };
 
   const handleAutoExcerpt = () => {
-    const firstParaMatch = draft.content.match(/<p[^>]*>([\s\S]*?)<\/p>/i);
-    const sourceText = firstParaMatch ? stripHtml(firstParaMatch[1]) : stripHtml(draft.content);
-    const cleaned = sourceText.replace(/^[A-Z\s-]+,\s*Bergulir\.com\s*[—–-]\s*/i, '').trim();
-    if (!cleaned) return;
-    const truncated = cleaned.length > 200 ? `${cleaned.slice(0, 197).trim()}…` : cleaned;
+    const truncated = extractFirstParagraphExcerpt(draft.content, 200);
+    if (!truncated) return;
     onChange((prev) => ({
       ...prev,
       excerpt: truncated,
@@ -333,8 +373,8 @@ export function ArticleEditorModal({
       return;
     }
     setFormError('');
-    const safeText = (linkText.trim() || url).replace(/[<>]/g, '');
-    insertHtml(`<a href="${url}" target="_blank" rel="noopener noreferrer">${safeText}</a>`);
+    const safeText = (linkText.trim() || url).replace(/[\[\]()]/g, '');
+    insertSnippet(`[${safeText}](${url})`);
     setLinkUrl('');
     setLinkText('');
     setInsertPopover('none');
@@ -347,15 +387,15 @@ export function ArticleEditorModal({
       return;
     }
     setFormError('');
-    const safeAlt = inlineImgAlt.trim().replace(/"/g, '&quot;');
-    insertHtml(`\n<figure><img src="${url}" alt="${safeAlt}" />${safeAlt ? `<figcaption>${safeAlt}</figcaption>` : ''}</figure>\n`);
+    const safeAlt = inlineImgAlt.trim().replace(/[\[\]]/g, '');
+    insertSnippet(`\n\n[Foto: ${safeAlt}](${url})\n\n`);
     setInlineImgUrl('');
     setInlineImgAlt('');
     setInsertPopover('none');
   };
 
   const handleApplyRelatedBox = () => {
-    const title = relatedTitle.trim().replace(/[<>]/g, '');
+    const title = relatedTitle.trim().replace(/[\[\]]/g, '');
     const url = relatedUrl.trim();
     if (!title) return;
     if (url && !isValidHttpUrl(url) && !url.startsWith('/')) {
@@ -364,7 +404,7 @@ export function ArticleEditorModal({
     }
     setFormError('');
     const href = url || '#';
-    insertHtml(`\n<blockquote class="baca-juga"><p><strong>Baca Juga:</strong> <a href="${href}">${title}</a></p></blockquote>\n`);
+    insertSnippet(`\n\n[Baca Juga: ${title}](${href})\n\n`);
     setRelatedTitle('');
     setRelatedUrl('');
     setInsertPopover('none');
@@ -376,7 +416,7 @@ export function ArticleEditorModal({
       setFormError('Judul berita wajib diisi.');
       return;
     }
-    if (!stripHtml(draft.content).trim()) {
+    if (!stripHtml(formattedHtml).trim()) {
       setFormError('Isi berita tidak boleh kosong.');
       return;
     }
@@ -402,11 +442,11 @@ export function ArticleEditorModal({
 
   const sanitizedPreviewHtml = useMemo(
     () =>
-      DOMPurify.sanitize(draft.content, {
+      DOMPurify.sanitize(formattedHtml, {
         FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed'],
         FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover'],
       }),
-    [draft.content]
+    [formattedHtml]
   );
 
   const selectedCategoryNames = categories
@@ -525,12 +565,13 @@ export function ArticleEditorModal({
 
               {previewImageSrc && (
                 <figure className="mb-6">
-                  <div className="aspect-[16/9] w-full overflow-hidden rounded-md bg-neutral-100 dark:bg-neutral-900">
+                  <div className="relative aspect-[16/9] w-full overflow-hidden rounded-md bg-neutral-100 dark:bg-neutral-900">
                     <img
                       src={previewImageSrc}
                       alt={draft.imageCaption || draft.title || 'Pratinjau foto utama'}
                       className="w-full h-full object-cover"
                     />
+                    {draft.imageFrame && <BergulirPhotoFrame size="lg" />}
                   </div>
                   {(draft.imageCaption || draft.photoCredit) && (
                     <figcaption className="text-xs italic text-neutral-500 dark:text-neutral-400 mt-2">
@@ -700,19 +741,18 @@ export function ArticleEditorModal({
                   />
                 </div>
 
-                {/* Rich Toolbar + Content */}
+                {/* Simple Writing Toolbar + Content */}
                 <div className="border border-neutral-300 dark:border-neutral-700 rounded-md overflow-hidden">
                   <div className="flex flex-wrap items-center gap-0.5 px-2 py-1.5 bg-[#F6F7F9] dark:bg-[#171A21] border-b border-neutral-200 dark:border-neutral-800">
                     {[
-                      { label: 'Subjudul H2', icon: Heading2, fn: () => insertHtml('Subjudul', '<h2>', '</h2>\n') },
-                      { label: 'Subjudul H3', icon: Heading3, fn: () => insertHtml('Subjudul', '<h3>', '</h3>\n') },
-                      { label: 'Tebal', icon: Bold, fn: () => insertHtml('Teks tebal', '<strong>', '</strong>') },
-                      { label: 'Miring', icon: Italic, fn: () => insertHtml('Teks miring', '<em>', '</em>') },
-                      { label: 'Garis Bawah', icon: Underline, fn: () => insertHtml('Teks', '<u>', '</u>') },
-                      { label: 'Kutipan', icon: Quote, fn: () => insertHtml('Kutipan narasumber', '<blockquote><p>', '</p></blockquote>\n') },
-                      { label: 'Daftar Poin', icon: List, fn: () => insertHtml('Poin pertama', '<ul>\n  <li>', '</li>\n</ul>\n') },
-                      { label: 'Daftar Nomor', icon: ListOrdered, fn: () => insertHtml('Langkah pertama', '<ol>\n  <li>', '</li>\n</ol>\n') },
-                      { label: 'Garis Pemisah', icon: Minus, fn: () => insertHtml('\n<hr />\n') },
+                      { label: 'Subjudul Besar', icon: Heading2, fn: () => insertSnippet('Subjudul', '\n\n## ', '\n\n') },
+                      { label: 'Subjudul Kecil', icon: Heading3, fn: () => insertSnippet('Subjudul', '\n\n### ', '\n\n') },
+                      { label: 'Tebal', icon: Bold, fn: () => insertSnippet('teks tebal', '**', '**') },
+                      { label: 'Miring', icon: Italic, fn: () => insertSnippet('teks miring', '*', '*') },
+                      { label: 'Kutipan', icon: Quote, fn: () => insertSnippet('Kutipan narasumber', '\n\n> ', '\n\n') },
+                      { label: 'Daftar Poin', icon: List, fn: () => insertSnippet('Poin pertama', '\n- ', '\n') },
+                      { label: 'Daftar Nomor', icon: ListOrdered, fn: () => insertSnippet('Poin pertama', '\n1. ', '\n') },
+                      { label: 'Garis Pemisah', icon: Minus, fn: () => insertSnippet('\n\n---\n\n') },
                     ].map((tool) => {
                       const Icon = tool.icon;
                       return (
@@ -766,6 +806,16 @@ export function ArticleEditorModal({
                     >
                       <BookOpen className="w-3.5 h-3.5" />
                       <span>Baca Juga</span>
+                    </button>
+                    <span className="flex-1" />
+                    <button
+                      type="button"
+                      onClick={handleCleanFormat}
+                      title="Bersihkan kode HTML & rapikan spasi/paragraf otomatis"
+                      className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold rounded border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/40 text-[#0284C7] dark:text-sky-300 hover:bg-sky-100 dark:hover:bg-sky-900/50 cursor-pointer"
+                    >
+                      <Sparkles className="w-3 h-3" />
+                      <span>Rapikan</span>
                     </button>
                   </div>
 
@@ -873,11 +923,24 @@ export function ArticleEditorModal({
                     ref={contentAreaRef}
                     value={draft.content}
                     onChange={(e) => onChange((prev) => ({ ...prev, content: e.target.value }))}
-                    rows={15}
+                    onPaste={handleContentPaste}
+                    rows={16}
                     required
-                    placeholder="<p>Tulis isi berita lengkap di sini…</p>"
-                    className="w-full px-3.5 py-3 font-mono text-[12.5px] leading-relaxed bg-white dark:bg-[#0B0D12] text-neutral-900 dark:text-neutral-100 focus:outline-none"
+                    placeholder={`Tulis atau tempel berita biasa di sini tanpa kode HTML…\n\nPisahkan antarparagraf dengan baris kosong (Enter 2×).\nGunakan 1. 2. 3. untuk daftar bernomor, - untuk poin, atau > untuk kutipan.`}
+                    className="w-full px-4 py-3.5 font-sans text-[15px] leading-[1.78] bg-white dark:bg-[#0B0D12] text-neutral-900 dark:text-neutral-100 placeholder:text-neutral-400 focus:outline-none"
                   />
+
+                  <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2 border-t border-neutral-200 dark:border-neutral-800 bg-[#F8FAFC] dark:bg-[#161A22] text-[11px] text-neutral-500 dark:text-neutral-400">
+                    <span>
+                      Tulis biasa tanpa kode HTML — paragraf, lokasi liputan, dan daftar bernomor dirapikan otomatis saat dipublikasikan.
+                    </span>
+                    {cleanNotice && (
+                      <span className="inline-flex items-center gap-1 font-semibold text-[#059669] dark:text-emerald-400">
+                        <CheckCircle2 className="w-3.5 h-3.5" />
+                        {cleanNotice}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
 
@@ -1076,14 +1139,32 @@ export function ArticleEditorModal({
                   </h3>
 
                   {previewImageSrc && (
-                    <div className="aspect-[16/9] w-full overflow-hidden rounded-md bg-neutral-200 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
+                    <div className="relative aspect-[16/9] w-full overflow-hidden rounded-md bg-neutral-200 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800">
                       <img
                         src={previewImageSrc}
                         alt="Pratinjau foto utama"
                         className="w-full h-full object-cover"
                       />
+                      {draft.imageFrame && <BergulirPhotoFrame size="md" />}
                     </div>
                   )}
+
+                  <label className="flex items-start gap-2 p-2.5 rounded-md border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0B0D12] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={draft.imageFrame}
+                      onChange={(e) =>
+                        onChange((prev) => ({ ...prev, imageFrame: e.target.checked }))
+                      }
+                      className="mt-0.5 accent-[#0284C7]"
+                    />
+                    <span className="text-[11px] leading-snug text-neutral-700 dark:text-neutral-300">
+                      <strong className="block text-neutral-900 dark:text-white">
+                        Pasang Bingkai Bergulir.com
+                      </strong>
+                      Otomatis tambahkan pita logo di bagian bawah foto. Matikan jika foto sudah berbingkai.
+                    </span>
+                  </label>
 
                   <div className="flex items-center gap-2">
                     <input

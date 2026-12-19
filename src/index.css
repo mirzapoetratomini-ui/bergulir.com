@@ -71,6 +71,16 @@
   color: #38bdf8;
 }
 
+.bergulir-prose-cont > p:first-of-type::first-letter {
+  font-family: inherit;
+  font-size: inherit;
+  font-weight: inherit;
+  line-height: inherit;
+  float: none;
+  margin: 0;
+  color: inherit;
+}
+
 .bergulir-prose h1,
 .bergulir-prose h2,
 .bergulir-prose h3,
@@ -246,6 +256,7 @@
   html,
   body {
     overflow-x: clip;
+    -webkit-tap-highlight-color: transparent;
   }
 
   .bergulir-prose > p:first-of-type::first-letter {
