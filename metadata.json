@@ -1,0 +1,6 @@
+{
+  "name": "Bergulir.com — Modern Digital News Platform",
+  "description": "Platform berita modern berbasis Node.js hasil migrasi penuh dari Bergulir.com lengkap dengan seluruh arsip artikel, audio berita, mode baca premium, studio redaksi CMS, RSS/Sitemap otomatis, dan sinkronisasi WordPress langsung.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

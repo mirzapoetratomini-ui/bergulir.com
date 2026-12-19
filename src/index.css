@@ -1,0 +1,265 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-serif: "Playfair Display", Georgia, Cambria, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-bergulir-blue: #0284C7;
+  --color-bergulir-blue-dark: #0369A1;
+  --color-bergulir-green: #059669;
+  --color-bergulir-ink: #111318;
+  --color-bergulir-surface: #F6F7F9;
+  --color-bergulir-dark: #0E1015;
+  --color-bergulir-dark-surface: #171A21;
+}
+
+@layer base {
+  html {
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    background-color: #FFFFFF;
+    color: #111318;
+  }
+
+  .dark body {
+    background-color: #0E1015;
+    color: #F4F5F7;
+  }
+
+  h1, h2, h3 {
+    text-wrap: balance;
+  }
+
+  .tabular-nums {
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Clean modern online media long-form prose */
+.bergulir-prose {
+  font-family: var(--font-sans);
+  line-height: 1.82;
+  letter-spacing: -0.005em;
+  color: #1f2937;
+}
+
+.dark .bergulir-prose {
+  color: #e5e7eb;
+}
+
+.bergulir-prose p {
+  margin-bottom: 1.3rem;
+}
+
+.bergulir-prose > p:first-of-type::first-letter {
+  font-family: var(--font-serif);
+  font-size: 3.35rem;
+  font-weight: 700;
+  line-height: 0.85;
+  float: left;
+  margin-right: 0.65rem;
+  margin-top: 0.25rem;
+  color: #0284C7;
+}
+
+.dark .bergulir-prose > p:first-of-type::first-letter {
+  color: #38bdf8;
+}
+
+.bergulir-prose h1,
+.bergulir-prose h2,
+.bergulir-prose h3,
+.bergulir-prose h4 {
+  font-family: var(--font-sans);
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  margin-top: 2rem;
+  margin-bottom: 0.85rem;
+  line-height: 1.3;
+  color: #111318;
+}
+
+.dark .bergulir-prose h1,
+.dark .bergulir-prose h2,
+.dark .bergulir-prose h3,
+.dark .bergulir-prose h4 {
+  color: #f9fafb;
+}
+
+.bergulir-prose h2 {
+  font-size: 1.5rem;
+}
+
+.bergulir-prose h3 {
+  font-size: 1.22rem;
+}
+
+.bergulir-prose ul,
+.bergulir-prose ol {
+  margin: 1rem 0 1.4rem 1.4rem;
+}
+
+.bergulir-prose ul {
+  list-style-type: disc;
+}
+
+.bergulir-prose ol {
+  list-style-type: decimal;
+}
+
+.bergulir-prose li {
+  margin-bottom: 0.45rem;
+  padding-left: 0.25rem;
+}
+
+.bergulir-prose a {
+  color: #0284C7;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.dark .bergulir-prose a {
+  color: #38bdf8;
+}
+
+.bergulir-prose blockquote {
+  margin: 2rem 0;
+  padding: 1.5rem 0;
+  border-top: 1px solid #d1d5db;
+  border-bottom: 1px solid #d1d5db;
+  font-family: var(--font-serif);
+  font-style: italic;
+  font-size: 1.3rem;
+  line-height: 1.6;
+  color: #111318;
+}
+
+.dark .bergulir-prose blockquote {
+  border-color: #374151;
+  color: #e5e7eb;
+}
+
+.bergulir-prose img {
+  max-width: 100%;
+  height: auto;
+  border-radius: 0.5rem;
+  margin: 1.5rem auto;
+  display: block;
+}
+
+.bergulir-prose figure {
+  margin: 1.75rem 0;
+}
+
+.bergulir-prose figcaption {
+  font-size: 0.8rem;
+  color: #6b7280;
+  margin-top: 0.5rem;
+  font-style: italic;
+  text-align: center;
+}
+
+.bergulir-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1.5rem 0;
+  font-size: 0.92rem;
+}
+
+.bergulir-prose th,
+.bergulir-prose td {
+  border: 1px solid #d1d5db;
+  padding: 0.65rem 0.85rem;
+  text-align: left;
+}
+
+.dark .bergulir-prose th,
+.dark .bergulir-prose td {
+  border-color: #374151;
+}
+
+/* Smooth breaking news ticker */
+@keyframes bergulir-ticker {
+  0% { transform: translateX(0%); }
+  100% { transform: translateX(-50%); }
+}
+
+.animate-bergulir-ticker {
+  display: flex;
+  width: max-content;
+  animation: bergulir-ticker 58s linear infinite;
+}
+
+.animate-bergulir-ticker:hover {
+  animation-play-state: paused;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-bergulir-ticker {
+    animation: none;
+  }
+}
+
+/* Subtle brand accent hairline */
+.bergulir-brand-rule {
+  background: linear-gradient(90deg, #0284C7 0%, #0D9488 55%, #16A34A 100%);
+}
+
+/* Clean scrollbars */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(100, 116, 139, 0.28);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(100, 116, 139, 0.45);
+}
+
+/* Mobile-first utilities */
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+@media (max-width: 767px) {
+  html,
+  body {
+    overflow-x: clip;
+  }
+
+  .bergulir-prose > p:first-of-type::first-letter {
+    font-size: 2.75rem;
+    margin-right: 0.5rem;
+  }
+}
+
+@media print {
+  header, footer, nav, .no-print {
+    display: none !important;
+  }
+  body {
+    background: white !important;
+    color: black !important;
+  }
+}

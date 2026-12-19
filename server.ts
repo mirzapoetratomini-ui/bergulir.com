@@ -1,0 +1,2720 @@
+import express from 'express';
+import fs from 'fs';
+import path from 'path';
+import crypto from 'crypto';
+import { fileURLToPath } from 'url';
+import dotenv from 'dotenv';
+import { createServer as createViteServer } from 'vite';
+
+dotenv.config();
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const DATA_DIR = path.join(__dirname, 'data');
+const DB_FILE = path.join(DATA_DIR, 'bergulir-db.json');
+
+interface TaxonomyItem {
+  id: number;
+  name: string;
+  slug: string;
+  count?: number;
+  description?: string;
+}
+
+interface ArticleRecord {
+  id: string;
+  wpId?: number;
+  slug: string;
+  title: string;
+  excerpt: string;
+  content: string;
+  date: string;
+  modified: string;
+  status: 'published' | 'draft';
+  author: string;
+  editor?: string;
+  sourceName?: string;
+  sourceUrl?: string;
+  dateline?: string;
+  photoCredit?: string;
+  category: string;
+  categorySlug: string;
+  categories: TaxonomyItem[];
+  tags: TaxonomyItem[];
+  featuredImage: string;
+  imageCaption?: string;
+  originalUrl?: string;
+  readTimeMinutes: number;
+  wordCount: number;
+  sticky: boolean;
+  isPremium: boolean;
+  views: number;
+  reactions?: Record<string, number>;
+  seo: {
+    title: string;
+    description: string;
+    canonical: string;
+    ogImage: string;
+  };
+  source: 'wordpress-migration' | 'node-cms' | 'wxr-import';
+}
+
+interface StaticPageRecord {
+  id: string;
+  slug: string;
+  title: string;
+  content: string;
+  modified: string;
+}
+
+interface CommentRecord {
+  id: string;
+  postId: string;
+  postTitle?: string;
+  authorName: string;
+  authorEmail?: string;
+  content: string;
+  createdAt: string;
+  status: 'approved' | 'pending';
+}
+
+interface SubscriberRecord {
+  id: string;
+  email: string;
+  name: string;
+  plan: 'free' | 'plus';
+  createdAt: string;
+}
+
+interface AdNetworkSettingsRecord {
+  adsenseEnabled: boolean;
+  adsensePublisherId: string;
+  autoAdsEnabled: boolean;
+  hideForMembers: boolean;
+  showPlaceholders: boolean;
+  headerScript: string;
+  adsTxt: string;
+}
+
+interface AdRecord {
+  id: string;
+  name: string;
+  slot: string;
+  active: boolean;
+  adType?: 'direct' | 'adsense' | 'network';
+  networkName?: string;
+  adClient?: string;
+  adSlotId?: string;
+  adFormat?: 'auto' | 'fluid' | 'rectangle' | 'horizontal' | 'vertical';
+  customCode?: string;
+  title: string;
+  subtitle: string;
+  ctaText: string;
+  targetUrl: string;
+  imageUrl?: string;
+  sizeLabel?: string;
+  priceLabel?: string;
+  sponsorName?: string;
+  impressions?: number;
+  clicks?: number;
+  expiresAt?: string;
+}
+
+const DEFAULT_AD_SETTINGS: AdNetworkSettingsRecord = {
+  adsenseEnabled: false,
+  adsensePublisherId: '',
+  autoAdsEnabled: true,
+  hideForMembers: true,
+  showPlaceholders: false,
+  headerScript: '',
+  adsTxt: '# Tambahkan baris verifikasi Google AdSense atau jaringan iklan lain di sini.\n# Contoh:\n# google.com, pub-0000000000000000, DIRECT, f08c47fec0942fa0\n',
+};
+
+const ADSENSE_CLIENT_RE = /^ca-pub-\d{10,20}$/;
+const ADSENSE_SLOT_RE = /^\d{5,20}$/;
+const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
+
+function sanitizeAdTargetUrl(raw: unknown): string {
+  const val = String(raw || '').trim().slice(0, 500);
+  if (!val) return '#iklan';
+  if (val.startsWith('#') || (val.startsWith('/') && !val.startsWith('//'))) return val;
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+  } catch {
+    return '#iklan';
+  }
+  return '#iklan';
+}
+
+function sanitizeAdImageUrl(raw: unknown): string {
+  const val = String(raw || '').trim();
+  if (!val) return '';
+  if (SAFE_DATA_IMAGE_RE.test(val) && val.length <= 2_800_000) return val;
+  if (val.startsWith('/') && !val.startsWith('//')) return val.slice(0, 500);
+  try {
+    const parsed = new URL(val);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString().slice(0, 500);
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+function normalizeAdFormat(raw: unknown): AdRecord['adFormat'] {
+  const val = String(raw || 'auto').toLowerCase();
+  if (val === 'fluid' || val === 'rectangle' || val === 'horizontal' || val === 'vertical') return val;
+  return 'auto';
+}
+
+function normalizeAdType(raw: unknown): AdRecord['adType'] {
+  const val = String(raw || 'direct').toLowerCase();
+  if (val === 'adsense' || val === 'network') return val;
+  return 'direct';
+}
+
+interface AdInquiryRecord {
+  id: string;
+  companyName: string;
+  contactName: string;
+  email: string;
+  phone: string;
+  packageName: string;
+  budget: string;
+  startDate: string;
+  duration: string;
+  notes: string;
+  status: 'baru' | 'dihubungi' | 'aktif' | 'selesai';
+  createdAt: string;
+}
+
+interface PollRecord {
+  id: string;
+  question: string;
+  active: boolean;
+  options: Array<{ id: string; label: string; votes: number }>;
+}
+
+interface TipRecord {
+  id: string;
+  name: string;
+  email: string;
+  subject: string;
+  message: string;
+  createdAt: string;
+}
+
+interface DatabaseSchema {
+  meta: {
+    siteName: string;
+    tagline: string;
+    sourceUrl: string;
+    migratedAt: string;
+    totalPostsMigrated: number;
+    totalCategoriesMigrated: number;
+    totalTagsMigrated: number;
+    totalPagesMigrated: number;
+    lastSyncedAt: string;
+    paywallEnabled?: boolean;
+    adSettings?: AdNetworkSettingsRecord;
+  };
+  posts: ArticleRecord[];
+  categories: TaxonomyItem[];
+  tags: TaxonomyItem[];
+  pages: StaticPageRecord[];
+  comments: CommentRecord[];
+  subscribers: SubscriberRecord[];
+  bookmarks?: string[];
+  members?: unknown[];
+  ads: AdRecord[];
+  adInquiries?: AdInquiryRecord[];
+  polls: PollRecord[];
+  tips?: TipRecord[];
+  adminUsers?: AdminUserRecord[];
+  auditLogs?: AuditLogRecord[];
+}
+
+type AdminRole = 'super_admin' | 'editor' | 'writer' | 'ad_manager';
+
+interface AdminUserRecord {
+  id: string;
+  username: string;
+  displayName: string;
+  email: string;
+  role: AdminRole;
+  active: boolean;
+  mustChangePassword?: boolean;
+  passwordHash: string;
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+interface PublicAdminUser {
+  id: string;
+  username: string;
+  displayName: string;
+  email: string;
+  role: AdminRole;
+  active: boolean;
+  mustChangePassword?: boolean;
+  createdAt: string;
+  lastLoginAt?: string;
+}
+
+interface AuditLogRecord {
+  id: string;
+  action: string;
+  actor: string;
+  role: string;
+  target?: string;
+  detail?: string;
+  ip?: string;
+  createdAt: string;
+}
+
+interface SessionRecord {
+  userId: string;
+  username: string;
+  displayName: string;
+  email: string;
+  role: AdminRole;
+  expiresAt: number;
+}
+
+const VALID_ROLES: AdminRole[] = ['super_admin', 'editor', 'writer', 'ad_manager'];
+const USERNAME_RE = /^[a-z0-9._-]{4,32}$/;
+const SESSION_TTL_MS = 8 * 60 * 60 * 1000;
+const MAX_LOGIN_ATTEMPTS = 5;
+const LOCKOUT_MS = 15 * 60 * 1000;
+
+const activeSessions = new Map<string, SessionRecord>();
+const loginAttempts = new Map<string, { count: number; lockedUntil: number }>();
+
+function hashToken(rawToken: string): string {
+  return crypto.createHash('sha256').update(rawToken).digest('hex');
+}
+
+function hashPassword(password: string): string {
+  const salt = crypto.randomBytes(16).toString('hex');
+  const derived = crypto.scryptSync(password, salt, 64).toString('hex');
+  return `${salt}:${derived}`;
+}
+
+function verifyPassword(password: string, storedHash: string): boolean {
+  const parts = storedHash.split(':');
+  if (parts.length !== 2) return false;
+  const [salt, expectedHex] = parts;
+  if (!salt || !expectedHex) return false;
+  try {
+    const actual = crypto.scryptSync(password, salt, 64);
+    const expected = Buffer.from(expectedHex, 'hex');
+    if (actual.length !== expected.length) return false;
+    return crypto.timingSafeEqual(actual, expected);
+  } catch {
+    return false;
+  }
+}
+
+function timingSafeTextEqual(a: string, b: string): boolean {
+  const bufA = Buffer.from(hashToken(a), 'hex');
+  const bufB = Buffer.from(hashToken(b), 'hex');
+  return bufA.length === bufB.length && crypto.timingSafeEqual(bufA, bufB);
+}
+
+function validatePasswordStrength(password: string): string | null {
+  if (password.length < 10) return 'Password minimal 10 karakter.';
+  if (!/[a-z]/.test(password)) return 'Password harus mengandung huruf kecil.';
+  if (!/[A-Z]/.test(password)) return 'Password harus mengandung huruf besar.';
+  if (!/[0-9]/.test(password)) return 'Password harus mengandung angka.';
+  if (!/[^A-Za-z0-9]/.test(password)) return 'Password harus mengandung simbol (mis. !@#$%^&*).';
+  return null;
+}
+
+function toPublicUser(u: AdminUserRecord): PublicAdminUser {
+  return {
+    id: u.id,
+    username: u.username,
+    displayName: u.displayName,
+    email: u.email,
+    role: u.role,
+    active: u.active,
+    mustChangePassword: Boolean(u.mustChangePassword),
+    createdAt: u.createdAt,
+    lastLoginAt: u.lastLoginAt,
+  };
+}
+
+function getClientIp(req: express.Request): string {
+  const fwd = req.headers['x-forwarded-for'];
+  if (typeof fwd === 'string' && fwd.trim()) return fwd.split(',')[0].trim();
+  return req.socket?.remoteAddress || 'unknown';
+}
+
+function extractBearerToken(req: express.Request): string | null {
+  const header = req.headers.authorization;
+  if (!header || !header.startsWith('Bearer ')) return null;
+  const token = header.slice(7).trim();
+  return token || null;
+}
+
+function getSessionFromRequest(req: express.Request): SessionRecord | null {
+  const token = extractBearerToken(req);
+  if (!token) return null;
+  const key = hashToken(token);
+  const sess = activeSessions.get(key);
+  if (!sess) return null;
+  if (Date.now() > sess.expiresAt) {
+    activeSessions.delete(key);
+    return null;
+  }
+  // Ensure DB user is still active (unless env super admin)
+  if (sess.userId !== 'env-super-admin') {
+    const u = (db.adminUsers || []).find((x) => x.id === sess.userId);
+    if (!u || !u.active) {
+      activeSessions.delete(key);
+      return null;
+    }
+    sess.role = u.role;
+    sess.displayName = u.displayName;
+    sess.email = u.email;
+  }
+  return sess;
+}
+
+function createSession(user: PublicAdminUser): { token: string; expiresAt: number } {
+  const rawToken = crypto.randomBytes(32).toString('hex');
+  const expiresAt = Date.now() + SESSION_TTL_MS;
+  activeSessions.set(hashToken(rawToken), {
+    userId: user.id,
+    username: user.username,
+    displayName: user.displayName,
+    email: user.email,
+    role: user.role,
+    expiresAt,
+  });
+  return { token: rawToken, expiresAt };
+}
+
+function appendAudit(
+  action: string,
+  actor: string,
+  role: string,
+  extra?: { target?: string; detail?: string; ip?: string }
+): void {
+  if (!Array.isArray(db.auditLogs)) db.auditLogs = [];
+  db.auditLogs.unshift({
+    id: `log-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+    action: action.slice(0, 80),
+    actor: actor.slice(0, 60),
+    role: role.slice(0, 30),
+    target: extra?.target?.slice(0, 120),
+    detail: extra?.detail?.slice(0, 220),
+    ip: extra?.ip?.slice(0, 60),
+    createdAt: new Date().toISOString(),
+  });
+  if (db.auditLogs.length > 200) {
+    db.auditLogs = db.auditLogs.slice(0, 200);
+  }
+}
+
+function hasEnvAdmin(): boolean {
+  return Boolean(process.env.ADMIN_USERNAME?.trim() && process.env.ADMIN_PASSWORD?.trim());
+}
+
+function requireAuth(req: express.Request, res: express.Response, next: express.NextFunction): void {
+  const sess = getSessionFromRequest(req);
+  if (!sess) {
+    res.status(401).json({ error: 'Sesi admin tidak valid atau telah berakhir. Silakan login kembali.' });
+    return;
+  }
+  (req as express.Request & { adminSession?: SessionRecord }).adminSession = sess;
+  next();
+}
+
+function requireRole(...roles: AdminRole[]) {
+  return (req: express.Request, res: express.Response, next: express.NextFunction): void => {
+    const sess = getSessionFromRequest(req);
+    if (!sess) {
+      res.status(401).json({ error: 'Sesi admin tidak valid atau telah berakhir. Silakan login kembali.' });
+      return;
+    }
+    if (!roles.includes(sess.role)) {
+      res.status(403).json({ error: 'Akses ditolak: peran akun Anda tidak memiliki izin untuk tindakan ini.' });
+      return;
+    }
+    if (sess.userId !== 'env-super-admin') {
+      const record = (db.adminUsers || []).find((u) => u.id === sess.userId);
+      if (record?.mustChangePassword) {
+        res.status(403).json({ error: 'Demi keamanan, silakan ganti password sementara Anda terlebih dahulu.' });
+        return;
+      }
+    }
+    (req as express.Request & { adminSession?: SessionRecord }).adminSession = sess;
+    next();
+  };
+}
+
+function getActor(req: express.Request): SessionRecord {
+  return (req as express.Request & { adminSession?: SessionRecord }).adminSession!;
+}
+
+function loadDatabase(): DatabaseSchema {
+  if (!fs.existsSync(DB_FILE)) {
+    fs.mkdirSync(DATA_DIR, { recursive: true });
+    const empty: DatabaseSchema = {
+      meta: {
+        siteName: 'Bergulir.com',
+        tagline: 'Fakta yang terus bergulir',
+        sourceUrl: 'https://bergulir.com',
+        migratedAt: new Date().toISOString(),
+        totalPostsMigrated: 0,
+        totalCategoriesMigrated: 0,
+        totalTagsMigrated: 0,
+        totalPagesMigrated: 0,
+        lastSyncedAt: new Date().toISOString(),
+        paywallEnabled: true,
+      },
+      posts: [],
+      categories: [],
+      tags: [],
+      pages: [],
+      comments: [],
+      subscribers: [],
+      ads: [],
+      adInquiries: [],
+      polls: [],
+      tips: [],
+    };
+    saveDatabase(empty);
+    return empty;
+  }
+  const raw = fs.readFileSync(DB_FILE, 'utf8');
+  const parsed = JSON.parse(raw) as DatabaseSchema;
+  if (!Array.isArray(parsed.tips)) parsed.tips = [];
+  if (!Array.isArray(parsed.adInquiries)) parsed.adInquiries = [];
+  if (!Array.isArray(parsed.ads)) parsed.ads = [];
+  if (!Array.isArray(parsed.adminUsers)) parsed.adminUsers = [];
+  if (!Array.isArray(parsed.auditLogs)) parsed.auditLogs = [];
+  // Normalize existing ad slots with default rate-card specs
+  parsed.ads = parsed.ads.map((ad) => ({
+    ...ad,
+    sizeLabel:
+      ad.sizeLabel ||
+      (ad.slot === 'header_leaderboard'
+        ? '970 × 120 px (Desktop) / 320 × 100 px (Mobile)'
+        : ad.slot === 'sidebar_mpu'
+        ? '300 × 250 px'
+        : ad.slot === 'in_feed_banner'
+        ? '728 × 90 px'
+        : 'Responsif 16:9'),
+    priceLabel:
+      ad.priceLabel ||
+      (ad.slot === 'header_leaderboard'
+        ? 'Rp 3.500.000 / bulan'
+        : ad.slot === 'sidebar_mpu'
+        ? 'Rp 1.750.000 / bulan'
+        : 'Rp 2.250.000 / bulan'),
+    adType: normalizeAdType(ad.adType),
+    impressions: ad.impressions ?? 0,
+    clicks: ad.clicks ?? 0,
+  }));
+  if (parsed.meta.paywallEnabled === undefined) parsed.meta.paywallEnabled = true;
+  parsed.meta.adSettings = {
+    ...DEFAULT_AD_SETTINGS,
+    ...(parsed.meta.adSettings || {}),
+  };
+  return parsed;
+}
+
+function saveDatabase(db: DatabaseSchema): void {
+  fs.mkdirSync(DATA_DIR, { recursive: true });
+  const tmpFile = `${DB_FILE}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(db, null, 2), 'utf8');
+  fs.renameSync(tmpFile, DB_FILE);
+}
+
+let db: DatabaseSchema = loadDatabase();
+
+function decodeHtmlEntities(str = ''): string {
+  return str
+    .replace(/&#(\d+);/g, (_, dec) => String.fromCharCode(Number(dec)))
+    .replace(/&#x([0-9a-fA-F]+);/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+    .replace(/&amp;/g, '&')
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&quot;/g, '"')
+    .replace(/&#039;|&apos;/g, "'")
+    .replace(/&nbsp;/g, ' ')
+    .replace(/&hellip;/g, '…')
+    .replace(/&ndash;/g, '–')
+    .replace(/&mdash;/g, '—')
+    .replace(/&lsquo;|&rsquo;/g, "'")
+    .replace(/&ldquo;|&rdquo;/g, '"');
+}
+
+function stripTags(html = ''): string {
+  return decodeHtmlEntities(html.replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ').trim());
+}
+
+function sanitizeServerHtml(html = ''): string {
+  return html
+    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+    .replace(/<style\b[^<]*(?:(?!<\/style>)<[^<]*)*<\/style>/gi, '')
+    .replace(/<iframe\b[^>]*>.*?<\/iframe>/gi, '')
+    .replace(/<object\b[^>]*>.*?<\/object>/gi, '')
+    .replace(/<embed\b[^>]*>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*"[^"]*"/gi, '')
+    .replace(/\son[a-z]+\s*=\s*'[^']*'/gi, '')
+    .replace(/\son[a-z]+\s*=\s*[^\s>]+/gi, '')
+    .replace(/(href|src)\s*=\s*["']\s*javascript:[^"']*["']/gi, '$1="#"');
+}
+
+function calcWordCount(html = ''): number {
+  return stripTags(html).split(/\s+/).filter(Boolean).length;
+}
+
+function calcReadTime(html = ''): number {
+  return Math.max(1, Math.round(calcWordCount(html) / 200));
+}
+
+function makeSlug(text = ''): string {
+  return text
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .trim()
+    .replace(/\s+/g, '-')
+    .replace(/-+/g, '-')
+    .slice(0, 90) || `artikel-${Date.now()}`;
+}
+
+function escapeXml(str = ''): string {
+  return String(str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+function escapeCsvCell(val: unknown): string {
+  const str = String(val ?? '');
+  if (/[",\n\r]/.test(str)) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
+
+function isSafeExternalWpUrl(rawUrl: string): URL | null {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
+    const host = parsed.hostname.toLowerCase();
+    if (
+      host === 'localhost' ||
+      host === '0.0.0.0' ||
+      host.endsWith('.local') ||
+      host.endsWith('.internal') ||
+      host === '::1' ||
+      /^127\./.test(host) ||
+      /^10\./.test(host) ||
+      /^192\.168\./.test(host) ||
+      /^169\.254\./.test(host) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(host)
+    ) {
+      return null;
+    }
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function recomputeCategoryCounts(): void {
+  const countMap = new Map<string, number>();
+  for (const post of db.posts) {
+    if (post.status !== 'published') continue;
+    const seen = new Set<string>();
+    for (const c of post.categories || []) {
+      const slug = c.slug || makeSlug(c.name);
+      if (!seen.has(slug)) {
+        seen.add(slug);
+        countMap.set(slug, (countMap.get(slug) || 0) + 1);
+      }
+    }
+    const primarySlug = post.categorySlug || makeSlug(post.category);
+    if (!seen.has(primarySlug)) {
+      countMap.set(primarySlug, (countMap.get(primarySlug) || 0) + 1);
+    }
+  }
+  db.categories = db.categories.map((cat) => ({
+    ...cat,
+    count: countMap.get(cat.slug) || 0,
+  }));
+}
+
+interface WeatherCityData {
+  id: string;
+  name: string;
+  regionLabel: string;
+  temperature: number;
+  humidity: number;
+  windSpeed: number;
+  weatherCode: number;
+  condition: string;
+  updatedAt: string;
+}
+
+const SULTENG_CITIES = [
+  { id: 'ampana', name: 'Ampana', regionLabel: 'Tojo Una-Una', lat: -0.8712, lon: 121.5841 },
+  { id: 'palu', name: 'Palu', regionLabel: 'Ibu Kota Sulteng', lat: -0.8917, lon: 119.8707 },
+  { id: 'poso', name: 'Poso', regionLabel: 'Kab. Poso', lat: -1.3959, lon: 120.7536 },
+  { id: 'luwuk', name: 'Luwuk', regionLabel: 'Banggai', lat: -0.9516, lon: 122.7875 },
+  { id: 'morowali', name: 'Bungku', regionLabel: 'Morowali', lat: -2.548, lon: 121.9708 },
+];
+
+function mapWmoCodeToIndonesian(code: number): string {
+  if (code === 0) return 'Cerah';
+  if (code <= 2) return 'Cerah Berawan';
+  if (code === 3) return 'Berawan';
+  if (code === 45 || code === 48) return 'Berkabut';
+  if (code >= 51 && code <= 57) return 'Gerimis';
+  if (code >= 61 && code <= 67) return 'Hujan';
+  if (code >= 80 && code <= 82) return 'Hujan Ringan';
+  if (code >= 95) return 'Hujan Petir';
+  return 'Berawan';
+}
+
+let weatherCache: { fetchedAt: number; cities: WeatherCityData[] } | null = null;
+
+async function fetchWpJson(url: string) {
+  const res = await fetch(url, {
+    headers: { 'User-Agent': 'BergulirNodeMigrator/2.0' },
+  });
+  if (!res.ok) {
+    throw new Error(`WordPress API mengembalikan HTTP ${res.status} untuk ${url}`);
+  }
+  const data = await res.json();
+  return { data, headers: res.headers };
+}
+
+function buildNewsArticleJsonLd(article: ArticleRecord, baseUrl: string) {
+  return {
+    '@context': 'https://schema.org',
+    '@type': 'NewsArticle',
+    mainEntityOfPage: {
+      '@type': 'WebPage',
+      '@id': `${baseUrl}/artikel/${article.slug}`,
+    },
+    headline: article.title,
+    description: article.seo?.description || article.excerpt,
+    image: article.featuredImage ? [article.featuredImage] : [],
+    datePublished: article.date,
+    dateModified: article.modified || article.date,
+    author: {
+      '@type': 'Person',
+      name: article.author || 'Redaksi Bergulir',
+    },
+    publisher: {
+      '@type': 'NewsMediaOrganization',
+      name: 'Bergulir.com',
+      logo: {
+        '@type': 'ImageObject',
+        url: `${baseUrl}/assets/aistudio/cropped-Untitled-design_20260114_220743_0000__1__3a1b2366.png`,
+      },
+    },
+    articleSection: article.category,
+    inLanguage: 'id-ID',
+  };
+}
+
+function extractTagContent(block: string, tagName: string): string {
+  const cdataRegex = new RegExp(`<${tagName}(?:\\s[^>]*)?>\\s*<!\\[CDATA\\[([\\s\\S]*?)\\]\\]>\\s*<\\/${tagName}>`, 'i');
+  const cdataMatch = block.match(cdataRegex);
+  if (cdataMatch) return cdataMatch[1].trim();
+  const plainRegex = new RegExp(`<${tagName}(?:\\s[^>]*)?>([\\s\\S]*?)<\\/${tagName}>`, 'i');
+  const plainMatch = block.match(plainRegex);
+  return plainMatch ? decodeHtmlEntities(plainMatch[1].trim()) : '';
+}
+
+async function startServer() {
+  const app = express();
+  app.set('trust proxy', 1);
+  app.use(express.json({ limit: '15mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, posts: db.posts.length, lastSyncedAt: db.meta.lastSyncedAt });
+  });
+
+  // ===== AUTHENTICATION & MULTI-ACCESS ADMIN (RBAC) =====
+  app.get('/api/auth/status', (req, res) => {
+    const sess = getSessionFromRequest(req);
+    const hasUsers = Array.isArray(db.adminUsers) && db.adminUsers.length > 0;
+    const envConfigured = hasEnvAdmin();
+    let user: PublicAdminUser | null = null;
+    if (sess) {
+      user = {
+        id: sess.userId,
+        username: sess.username,
+        displayName: sess.displayName,
+        email: sess.email,
+        role: sess.role,
+        active: true,
+        createdAt: new Date().toISOString(),
+      };
+      if (sess.userId !== 'env-super-admin') {
+        const record = (db.adminUsers || []).find((u) => u.id === sess.userId);
+        if (record) user = toPublicUser(record);
+      }
+    }
+    res.json({
+      needsSetup: !hasUsers && !envConfigured,
+      envConfigured,
+      user,
+    });
+  });
+
+  app.post('/api/auth/setup', (req, res) => {
+    if ((db.adminUsers && db.adminUsers.length > 0) || hasEnvAdmin()) {
+      res.status(403).json({ error: 'Pengaturan awal sudah terkunci karena akun admin sudah dibuat.' });
+      return;
+    }
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const displayName = stripTags(String(req.body?.displayName || 'Pemimpin Redaksi')).trim().slice(0, 80);
+    const email = String(req.body?.email || '').trim().slice(0, 120);
+    const password = String(req.body?.password || '');
+
+    if (!USERNAME_RE.test(username)) {
+      res.status(400).json({ error: 'Username harus 4–32 karakter (huruf kecil, angka, titik, strip, atau garis bawah).' });
+      return;
+    }
+    const pwErr = validatePasswordStrength(password);
+    if (pwErr) {
+      res.status(400).json({ error: pwErr });
+      return;
+    }
+
+    const adminUser: AdminUserRecord = {
+      id: `adm-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      username,
+      displayName: displayName || username,
+      email,
+      role: 'super_admin',
+      active: true,
+      passwordHash: hashPassword(password),
+      createdAt: new Date().toISOString(),
+      lastLoginAt: new Date().toISOString(),
+    };
+    db.adminUsers = [adminUser];
+    appendAudit('SETUP_SUPER_ADMIN', adminUser.username, adminUser.role, {
+      target: adminUser.username,
+      detail: 'Akun Super Admin pertama berhasil dibuat',
+      ip: getClientIp(req),
+    });
+    saveDatabase(db);
+
+    const publicUser = toPublicUser(adminUser);
+    const session = createSession(publicUser);
+    res.status(201).json({ token: session.token, expiresAt: session.expiresAt, user: publicUser });
+  });
+
+  app.post('/api/auth/login', (req, res) => {
+    const ip = getClientIp(req);
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const password = String(req.body?.password || '');
+    if (!username || !password) {
+      res.status(400).json({ error: 'Username dan password wajib diisi.' });
+      return;
+    }
+
+    const attemptKey = `${ip}:${username}`;
+    const existing = loginAttempts.get(attemptKey);
+    if (existing && existing.lockedUntil > Date.now()) {
+      const waitMin = Math.ceil((existing.lockedUntil - Date.now()) / 60000);
+      res.status(429).json({
+        error: `Terlalu banyak percobaan gagal. Akun dikunci sementara selama ${waitMin} menit.`,
+      });
+      return;
+    }
+
+    const recordFail = () => {
+      const prev = loginAttempts.get(attemptKey);
+      const count = prev && prev.lockedUntil <= Date.now() ? 1 : (prev?.count || 0) + 1;
+      const lockedUntil = count >= MAX_LOGIN_ATTEMPTS ? Date.now() + LOCKOUT_MS : 0;
+      loginAttempts.set(attemptKey, { count, lockedUntil });
+      appendAudit('LOGIN_FAILED', username, 'guest', {
+        detail: lockedUntil ? 'Percobaan gagal berulang — dikunci 15 menit' : `Percobaan gagal (${count}/${MAX_LOGIN_ATTEMPTS})`,
+        ip,
+      });
+      saveDatabase(db);
+    };
+
+    if (hasEnvAdmin()) {
+      const envUser = process.env.ADMIN_USERNAME!.trim().toLowerCase();
+      const envPass = process.env.ADMIN_PASSWORD!.trim();
+      if (timingSafeTextEqual(username, envUser) && timingSafeTextEqual(password, envPass)) {
+        loginAttempts.delete(attemptKey);
+        const pubUser: PublicAdminUser = {
+          id: 'env-super-admin',
+          username: envUser,
+          displayName: 'Super Admin (Env)',
+          email: '',
+          role: 'super_admin',
+          active: true,
+          createdAt: new Date().toISOString(),
+          lastLoginAt: new Date().toISOString(),
+        };
+        appendAudit('LOGIN_SUCCESS', pubUser.username, pubUser.role, { detail: 'Login via kredensial environment', ip });
+        saveDatabase(db);
+        const session = createSession(pubUser);
+        res.json({ token: session.token, expiresAt: session.expiresAt, user: pubUser });
+        return;
+      }
+    }
+
+    const user = (db.adminUsers || []).find((u) => u.username === username);
+    if (!user || !user.active || !verifyPassword(password, user.passwordHash)) {
+      recordFail();
+      res.status(401).json({ error: 'Username atau password salah, atau akun sedang dinonaktifkan.' });
+      return;
+    }
+
+    loginAttempts.delete(attemptKey);
+    user.lastLoginAt = new Date().toISOString();
+    appendAudit('LOGIN_SUCCESS', user.username, user.role, { detail: 'Login panel admin berhasil', ip });
+    saveDatabase(db);
+
+    const publicUser = toPublicUser(user);
+    const session = createSession(publicUser);
+    res.json({ token: session.token, expiresAt: session.expiresAt, user: publicUser });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    const token = extractBearerToken(req);
+    if (token) {
+      const key = hashToken(token);
+      const sess = activeSessions.get(key);
+      if (sess) {
+        appendAudit('LOGOUT', sess.username, sess.role, { ip: getClientIp(req) });
+        saveDatabase(db);
+      }
+      activeSessions.delete(key);
+    }
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/me', requireAuth, (req, res) => {
+    const sess = getActor(req);
+    if (sess.userId === 'env-super-admin') {
+      res.json({
+        id: sess.userId,
+        username: sess.username,
+        displayName: sess.displayName,
+        email: sess.email,
+        role: sess.role,
+        active: true,
+        createdAt: new Date().toISOString(),
+      });
+      return;
+    }
+    const user = (db.adminUsers || []).find((u) => u.id === sess.userId);
+    if (!user) {
+      res.status(401).json({ error: 'Akun tidak ditemukan' });
+      return;
+    }
+    res.json(toPublicUser(user));
+  });
+
+  app.post('/api/auth/change-password', requireAuth, (req, res) => {
+    const sess = getActor(req);
+    if (sess.userId === 'env-super-admin') {
+      res.status(400).json({ error: 'Password akun environment diubah melalui pengaturan Secrets server.' });
+      return;
+    }
+    const currentPassword = String(req.body?.currentPassword || '');
+    const newPassword = String(req.body?.newPassword || '');
+    const user = (db.adminUsers || []).find((u) => u.id === sess.userId);
+    if (!user || !verifyPassword(currentPassword, user.passwordHash)) {
+      res.status(401).json({ error: 'Password saat ini tidak sesuai.' });
+      return;
+    }
+    const pwErr = validatePasswordStrength(newPassword);
+    if (pwErr) {
+      res.status(400).json({ error: pwErr });
+      return;
+    }
+    user.passwordHash = hashPassword(newPassword);
+    user.mustChangePassword = false;
+    const currentToken = extractBearerToken(req);
+    const currentHash = currentToken ? hashToken(currentToken) : '';
+    for (const [k, s] of activeSessions.entries()) {
+      if (s.userId === user.id && k !== currentHash) activeSessions.delete(k);
+    }
+    appendAudit('PASSWORD_CHANGED', user.username, user.role, { detail: 'Pengguna mengganti password sendiri', ip: getClientIp(req) });
+    saveDatabase(db);
+    res.json({ ok: true, user: toPublicUser(user) });
+  });
+
+  app.get('/api/admin/users', requireRole('super_admin'), (_req, res) => {
+    res.json((db.adminUsers || []).map(toPublicUser));
+  });
+
+  app.post('/api/admin/users', requireRole('super_admin'), (req, res) => {
+    const actor = getActor(req);
+    const username = String(req.body?.username || '').trim().toLowerCase();
+    const displayName = stripTags(String(req.body?.displayName || '')).trim().slice(0, 80);
+    const email = String(req.body?.email || '').trim().slice(0, 120);
+    const role = VALID_ROLES.includes(req.body?.role) ? (req.body.role as AdminRole) : 'writer';
+    const password = String(req.body?.password || '');
+
+    if (!USERNAME_RE.test(username)) {
+      res.status(400).json({ error: 'Username harus 4–32 karakter (huruf kecil, angka, titik, strip, atau garis bawah).' });
+      return;
+    }
+    if (!displayName) {
+      res.status(400).json({ error: 'Nama tampilan wajib diisi.' });
+      return;
+    }
+    if ((db.adminUsers || []).some((u) => u.username === username)) {
+      res.status(409).json({ error: 'Username sudah digunakan oleh akun admin lain.' });
+      return;
+    }
+    const pwErr = validatePasswordStrength(password);
+    if (pwErr) {
+      res.status(400).json({ error: pwErr });
+      return;
+    }
+
+    const newUser: AdminUserRecord = {
+      id: `adm-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      username,
+      displayName,
+      email,
+      role,
+      active: true,
+      passwordHash: hashPassword(password),
+      createdAt: new Date().toISOString(),
+    };
+    if (!Array.isArray(db.adminUsers)) db.adminUsers = [];
+    db.adminUsers.push(newUser);
+    appendAudit('ADMIN_USER_CREATED', actor.username, actor.role, {
+      target: username,
+      detail: `Peran: ${role}`,
+      ip: getClientIp(req),
+    });
+    saveDatabase(db);
+    res.status(201).json(toPublicUser(newUser));
+  });
+
+  app.patch('/api/admin/users/:id', requireRole('super_admin'), (req, res) => {
+    const actor = getActor(req);
+    const user = (db.adminUsers || []).find((u) => u.id === req.params.id);
+    if (!user) {
+      res.status(404).json({ error: 'Akun admin tidak ditemukan.' });
+      return;
+    }
+
+    const activeSuperAdmins = (db.adminUsers || []).filter((u) => u.role === 'super_admin' && u.active);
+    const nextRole = req.body?.role !== undefined && VALID_ROLES.includes(req.body.role) ? (req.body.role as AdminRole) : user.role;
+    const nextActive = req.body?.active !== undefined ? Boolean(req.body.active) : user.active;
+
+    if (user.role === 'super_admin' && user.active && (nextRole !== 'super_admin' || !nextActive) && activeSuperAdmins.length <= 1) {
+      res.status(400).json({ error: 'Tidak dapat menonaktifkan atau menurunkan peran Super Admin terakhir.' });
+      return;
+    }
+
+    if (req.body?.displayName !== undefined) user.displayName = stripTags(String(req.body.displayName)).trim().slice(0, 80) || user.displayName;
+    if (req.body?.email !== undefined) user.email = String(req.body.email).trim().slice(0, 120);
+    user.role = nextRole;
+    user.active = nextActive;
+
+    if (req.body?.newPassword) {
+      const pwErr = validatePasswordStrength(String(req.body.newPassword));
+      if (pwErr) {
+        res.status(400).json({ error: pwErr });
+        return;
+      }
+      user.passwordHash = hashPassword(String(req.body.newPassword));
+      for (const [k, s] of activeSessions.entries()) {
+        if (s.userId === user.id) activeSessions.delete(k);
+      }
+    }
+
+    if (!user.active) {
+      for (const [k, s] of activeSessions.entries()) {
+        if (s.userId === user.id) activeSessions.delete(k);
+      }
+    }
+
+    appendAudit('ADMIN_USER_UPDATED', actor.username, actor.role, {
+      target: user.username,
+      detail: `Peran: ${user.role}, Aktif: ${user.active}${req.body?.newPassword ? ', Password direset' : ''}`,
+      ip: getClientIp(req),
+    });
+    saveDatabase(db);
+    res.json(toPublicUser(user));
+  });
+
+  app.delete('/api/admin/users/:id', requireRole('super_admin'), (req, res) => {
+    const actor = getActor(req);
+    const user = (db.adminUsers || []).find((u) => u.id === req.params.id);
+    if (!user) {
+      res.status(404).json({ error: 'Akun admin tidak ditemukan.' });
+      return;
+    }
+    if (user.id === actor.userId) {
+      res.status(400).json({ error: 'Anda tidak dapat menghapus akun yang sedang digunakan.' });
+      return;
+    }
+    const activeSuperAdmins = (db.adminUsers || []).filter((u) => u.role === 'super_admin' && u.active);
+    if (user.role === 'super_admin' && user.active && activeSuperAdmins.length <= 1) {
+      res.status(400).json({ error: 'Tidak dapat menghapus Super Admin terakhir.' });
+      return;
+    }
+    db.adminUsers = (db.adminUsers || []).filter((u) => u.id !== user.id);
+    for (const [k, s] of activeSessions.entries()) {
+      if (s.userId === user.id) activeSessions.delete(k);
+    }
+    appendAudit('ADMIN_USER_DELETED', actor.username, actor.role, {
+      target: user.username,
+      ip: getClientIp(req),
+    });
+    saveDatabase(db);
+    res.json({ deleted: true });
+  });
+
+  app.get('/api/admin/audit-logs', requireRole('super_admin'), (_req, res) => {
+    res.json(db.auditLogs || []);
+  });
+
+  app.get('/api/sulteng-weather', async (_req, res) => {
+    const now = Date.now();
+    if (weatherCache && now - weatherCache.fetchedAt < 10 * 60 * 1000) {
+      res.json({
+        timezone: 'Asia/Makassar',
+        label: 'WITA',
+        updatedAt: new Date(weatherCache.fetchedAt).toISOString(),
+        cities: weatherCache.cities,
+      });
+      return;
+    }
+
+    try {
+      const lats = SULTENG_CITIES.map((c) => c.lat).join(',');
+      const lons = SULTENG_CITIES.map((c) => c.lon).join(',');
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${lats}&longitude=${lons}&current=temperature_2m,relative_humidity_2m,wind_speed_10m,weather_code&timezone=Asia%2FMakassar`;
+      const apiRes = await fetch(url, { headers: { 'User-Agent': 'BergulirSultengWeather/1.0' } });
+      if (!apiRes.ok) throw new Error(`HTTP ${apiRes.status}`);
+      const payload = (await apiRes.json()) as Array<{ current?: Record<string, number | string> }>;
+      const list = Array.isArray(payload) ? payload : [payload];
+      const cities: WeatherCityData[] = SULTENG_CITIES.map((city, idx) => {
+        const cur = list[idx]?.current || {};
+        const code = Number(cur.weather_code ?? 3);
+        return {
+          id: city.id,
+          name: city.name,
+          regionLabel: city.regionLabel,
+          temperature: Math.round(Number(cur.temperature_2m ?? 29)),
+          humidity: Math.round(Number(cur.relative_humidity_2m ?? 76)),
+          windSpeed: Math.round(Number(cur.wind_speed_10m ?? 9)),
+          weatherCode: code,
+          condition: mapWmoCodeToIndonesian(code),
+          updatedAt: String(cur.time || new Date().toISOString()),
+        };
+      });
+      weatherCache = { fetchedAt: now, cities };
+      res.json({
+        timezone: 'Asia/Makassar',
+        label: 'WITA',
+        updatedAt: new Date(now).toISOString(),
+        cities,
+      });
+    } catch {
+      res.json({
+        timezone: 'Asia/Makassar',
+        label: 'WITA',
+        updatedAt: new Date(now).toISOString(),
+        cities: SULTENG_CITIES.map((c) => ({
+          id: c.id,
+          name: c.name,
+          regionLabel: c.regionLabel,
+          temperature: 29,
+          humidity: 78,
+          windSpeed: 8,
+          weatherCode: 2,
+          condition: 'Cerah Berawan',
+          updatedAt: new Date(now).toISOString(),
+        })),
+      });
+    }
+  });
+
+  app.get('/api/image-proxy', async (req, res) => {
+    const rawUrl = String(req.query.url || '');
+    if (!rawUrl) {
+      res.status(400).send('URL gambar diperlukan');
+      return;
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(rawUrl);
+    } catch {
+      res.status(400).send('URL tidak valid');
+      return;
+    }
+    const allowedHosts = new Set(['bergulir.com', 'www.bergulir.com']);
+    if (!allowedHosts.has(parsed.hostname.toLowerCase()) || !['http:', 'https:'].includes(parsed.protocol)) {
+      res.status(403).send('Domain gambar tidak diizinkan');
+      return;
+    }
+    try {
+      const upstream = await fetch(parsed.toString(), {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 BergulirMediaProxy/1.0',
+          Referer: 'https://bergulir.com/',
+        },
+      });
+      if (!upstream.ok) {
+        res.status(upstream.status).send('Gagal memuat gambar');
+        return;
+      }
+      const contentType = upstream.headers.get('content-type') || '';
+      if (!contentType.startsWith('image/')) {
+        res.status(415).send('Respons bukan gambar');
+        return;
+      }
+      const buffer = Buffer.from(await upstream.arrayBuffer());
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+      res.send(buffer);
+    } catch {
+      res.status(502).send('Koneksi ke server gambar gagal');
+    }
+  });
+
+  app.get('/api/bootstrap', (_req, res) => {
+    recomputeCategoryCounts();
+    const published = db.posts.filter((p) => p.status === 'published');
+    res.json({
+      meta: db.meta,
+      categories: db.categories,
+      tags: db.tags,
+      pages: db.pages,
+      polls: db.polls,
+      ads: db.ads,
+      adSettings: {
+        ...DEFAULT_AD_SETTINGS,
+        ...(db.meta.adSettings || {}),
+      },
+      stats: {
+        totalPosts: db.posts.length,
+        publishedPosts: published.length,
+        draftPosts: db.posts.length - published.length,
+        premiumPosts: db.posts.filter((p) => p.isPremium).length,
+        totalViews: db.posts.reduce((sum, p) => sum + (p.views || 0), 0),
+        totalComments: db.comments.length,
+        totalSubscribers: db.subscribers.length,
+        totalWords: db.posts.reduce((sum, p) => sum + (p.wordCount || 0), 0),
+        totalAdInquiries: (db.adInquiries || []).length,
+      },
+    });
+  });
+
+  app.get('/api/posts', (req, res) => {
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const category = String(req.query.category || '').trim().toLowerCase();
+    const tag = String(req.query.tag || '').trim().toLowerCase();
+    const requestedStatus = String(req.query.status || 'published').trim().toLowerCase();
+    const sess = getSessionFromRequest(req);
+    const status = sess ? requestedStatus : 'published';
+    const sort = String(req.query.sort || 'newest').trim().toLowerCase();
+    const premium = String(req.query.premium || '').trim().toLowerCase();
+    const month = String(req.query.month || '').trim();
+    const page = Math.max(1, Number(req.query.page || 1));
+    const limit = Math.min(200, Math.max(1, Number(req.query.limit || 12)));
+
+    let list = db.posts.slice();
+
+    if (status !== 'all') {
+      list = list.filter((p) => p.status === status);
+    }
+
+    if (category && category !== 'semua' && category !== 'all') {
+      list = list.filter(
+        (p) =>
+          p.categorySlug.toLowerCase() === category ||
+          p.category.toLowerCase() === category ||
+          (p.categories || []).some((c) => c.slug.toLowerCase() === category || c.name.toLowerCase() === category)
+      );
+    }
+
+    if (tag) {
+      list = list.filter((p) =>
+        (p.tags || []).some((t) => t.slug.toLowerCase() === tag || t.name.toLowerCase() === tag)
+      );
+    }
+
+    if (premium === 'true') {
+      list = list.filter((p) => p.isPremium);
+    } else if (premium === 'false') {
+      list = list.filter((p) => !p.isPremium);
+    }
+
+    if (month && /^\d{4}-\d{2}$/.test(month)) {
+      list = list.filter((p) => p.date.startsWith(month));
+    }
+
+    if (q) {
+      list = list.filter((p) => {
+        const hay = `${p.title} ${p.excerpt} ${p.category} ${p.author} ${(p.tags || []).map((t) => t.name).join(' ')} ${stripTags(p.content).slice(0, 1200)}`.toLowerCase();
+        return hay.includes(q);
+      });
+    }
+
+    if (sort === 'popular') {
+      list.sort((a, b) => (b.views || 0) - (a.views || 0));
+    } else if (sort === 'oldest') {
+      list.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
+    } else {
+      list.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    }
+
+    const total = list.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const offset = (page - 1) * limit;
+    const items = list.slice(offset, offset + limit);
+
+    res.json({ items, total, page, limit, totalPages });
+  });
+
+  app.get('/api/posts/:slugOrId', (req, res) => {
+    const key = req.params.slugOrId;
+    const article = db.posts.find((p) => p.slug === key || p.id === key);
+    if (!article) {
+      res.status(404).json({ error: 'Artikel tidak ditemukan' });
+      return;
+    }
+
+    const tagSlugs = new Set((article.tags || []).map((t) => t.slug));
+    const related = db.posts
+      .filter((p) => p.id !== article.id && p.status === 'published')
+      .map((p) => {
+        let score = 0;
+        if (p.categorySlug === article.categorySlug) score += 3;
+        for (const t of p.tags || []) {
+          if (tagSlugs.has(t.slug)) score += 2;
+        }
+        return { p, score };
+      })
+      .sort((a, b) => b.score - a.score || new Date(b.p.date).getTime() - new Date(a.p.date).getTime())
+      .slice(0, 4)
+      .map((x) => x.p);
+
+    const comments = db.comments
+      .filter((c) => c.postId === article.id && c.status === 'approved')
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    const jsonLd = buildNewsArticleJsonLd(article, baseUrl);
+
+    res.json({ article, related, comments, jsonLd });
+  });
+
+  app.post('/api/posts/:id/view', (req, res) => {
+    const article = db.posts.find((p) => p.id === req.params.id || p.slug === req.params.id);
+    if (!article) {
+      res.status(404).json({ error: 'Artikel tidak ditemukan' });
+      return;
+    }
+    article.views = (article.views || 0) + 1;
+    saveDatabase(db);
+    res.json({ views: article.views });
+  });
+
+  app.post('/api/posts/:id/react', (req, res) => {
+    const article = db.posts.find((p) => p.id === req.params.id || p.slug === req.params.id);
+    if (!article) {
+      res.status(404).json({ error: 'Artikel tidak ditemukan' });
+      return;
+    }
+    const allowed = new Set(['suka', 'informatif', 'penting', 'menarik']);
+    const type = String(req.body?.type || '').toLowerCase();
+    if (!allowed.has(type)) {
+      res.status(400).json({ error: 'Jenis reaksi tidak valid' });
+      return;
+    }
+    if (!article.reactions) {
+      article.reactions = { suka: 0, informatif: 0, penting: 0, menarik: 0 };
+    }
+    article.reactions[type] = (article.reactions[type] || 0) + 1;
+    saveDatabase(db);
+    res.json({ reactions: article.reactions });
+  });
+
+  app.post('/api/posts', requireRole('super_admin', 'editor', 'writer'), (req, res) => {
+    const body = req.body || {};
+    const title = String(body.title || '').trim();
+    if (!title) {
+      res.status(400).json({ error: 'Judul artikel wajib diisi' });
+      return;
+    }
+    const rawContent = String(body.content || '').trim();
+    const content = sanitizeServerHtml(rawContent || `<p>${title}</p>`);
+    const categoryName = String(body.category || 'Berita').trim();
+    const categorySlug = makeSlug(categoryName);
+    let slug = makeSlug(String(body.slug || title));
+    if (db.posts.some((p) => p.slug === slug)) {
+      slug = `${slug}-${Date.now().toString().slice(-4)}`;
+    }
+    const now = new Date().toISOString();
+    const excerpt = String(body.excerpt || '').trim() || `${stripTags(content).slice(0, 220)}…`;
+    const tagsInput: TaxonomyItem[] = Array.isArray(body.tags)
+      ? body.tags
+          .map((t: TaxonomyItem | string, idx: number) =>
+            typeof t === 'string'
+              ? { id: Date.now() + idx, name: t.trim(), slug: makeSlug(t.trim()) }
+              : { id: t.id || Date.now() + idx, name: String(t.name).trim(), slug: makeSlug(t.slug || t.name) }
+          )
+          .filter((t: TaxonomyItem) => t.name.length > 0)
+      : [];
+
+    const sanitizeExternalSourceUrl = (raw: unknown): string => {
+      const val = String(raw || '').trim().slice(0, 500);
+      if (!val) return '';
+      try {
+        const parsed = new URL(val);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+      } catch {
+        return '';
+      }
+      return '';
+    };
+
+    const categoriesInput: TaxonomyItem[] = [];
+    const seenCatSlugs = new Set<string>();
+    const addCat = (name: string) => {
+      const clean = stripTags(name).trim().slice(0, 60);
+      if (!clean) return;
+      const cSlug = makeSlug(clean);
+      if (seenCatSlugs.has(cSlug)) return;
+      seenCatSlugs.add(cSlug);
+      const found = db.categories.find((c) => c.slug === cSlug);
+      categoriesInput.push(found ? { id: found.id, name: found.name, slug: found.slug } : { id: Date.now() + categoriesInput.length, name: clean, slug: cSlug });
+    };
+    addCat(categoryName);
+    if (Array.isArray(body.categories)) {
+      body.categories.forEach((c: TaxonomyItem | string) => {
+        if (typeof c === 'string') addCat(c);
+        else if (c?.name) addCat(String(c.name));
+      });
+    }
+
+    const safeFeaturedImage = sanitizeAdImageUrl(body.featuredImage);
+    const authorName = stripTags(String(body.author || getActor(req)?.displayName || 'Redaksi Bergulir')).trim().slice(0, 80);
+    const editorName = stripTags(String(body.editor || '')).trim().slice(0, 80);
+    const sourceName = stripTags(String(body.sourceName || '')).trim().slice(0, 100);
+    const sourceUrl = sanitizeExternalSourceUrl(body.sourceUrl);
+    const dateline = stripTags(String(body.dateline || '')).trim().slice(0, 50);
+    const photoCredit = stripTags(String(body.photoCredit || '')).trim().slice(0, 100);
+
+    const newPost: ArticleRecord = {
+      id: `node-${Date.now()}`,
+      slug,
+      title,
+      excerpt,
+      content,
+      date: body.date ? String(body.date) : now,
+      modified: now,
+      status: body.status === 'draft' ? 'draft' : 'published',
+      author: authorName || 'Redaksi Bergulir',
+      editor: editorName,
+      sourceName,
+      sourceUrl,
+      dateline,
+      photoCredit,
+      category: categoryName,
+      categorySlug,
+      categories: categoriesInput,
+      tags: tagsInput,
+      featuredImage: safeFeaturedImage,
+      imageCaption: stripTags(String(body.imageCaption || '')).trim().slice(0, 260),
+      readTimeMinutes: calcReadTime(content),
+      wordCount: calcWordCount(content),
+      sticky: Boolean(body.sticky),
+      isPremium: Boolean(body.isPremium),
+      views: 0,
+      seo: {
+        title: stripTags(String(body.seo?.title || title)).trim().slice(0, 120),
+        description: stripTags(String(body.seo?.description || excerpt)).trim().slice(0, 160),
+        canonical: String(body.seo?.canonical || `https://bergulir.com/${slug}/`).trim(),
+        ogImage: safeFeaturedImage,
+      },
+      source: 'node-cms',
+    };
+
+    if (!db.categories.some((c) => c.slug === categorySlug)) {
+      db.categories.push({ id: Date.now(), name: categoryName, slug: categorySlug, count: 1 });
+    }
+
+    appendAudit('POST_CREATED', getActor(req).username, getActor(req).role, {
+      target: slug,
+      detail: `${newPost.status} · Penulis: ${newPost.author}${newPost.editor ? ` · Redaktur: ${newPost.editor}` : ''}`,
+      ip: getClientIp(req),
+    });
+    db.posts.unshift(newPost);
+    recomputeCategoryCounts();
+    saveDatabase(db);
+    res.status(201).json(newPost);
+  });
+
+  app.put('/api/posts/:id', requireRole('super_admin', 'editor', 'writer'), (req, res) => {
+    const idx = db.posts.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Artikel tidak ditemukan' });
+      return;
+    }
+    const existing = db.posts[idx];
+    const body = req.body || {};
+    const title = body.title !== undefined ? String(body.title).trim() : existing.title;
+    const content = body.content !== undefined ? sanitizeServerHtml(String(body.content)) : existing.content;
+    const category = body.category !== undefined ? String(body.category).trim() : existing.category;
+    const categorySlug = makeSlug(category);
+    const excerpt =
+      body.excerpt !== undefined
+        ? String(body.excerpt).trim()
+        : existing.excerpt || `${stripTags(content).slice(0, 220)}…`;
+    const featuredImage = body.featuredImage !== undefined ? String(body.featuredImage).trim() : existing.featuredImage;
+
+    const tagsInput: TaxonomyItem[] = Array.isArray(body.tags)
+      ? body.tags
+          .map((t: TaxonomyItem | string, i: number) =>
+            typeof t === 'string'
+              ? { id: Date.now() + i, name: t.trim(), slug: makeSlug(t.trim()) }
+              : { id: t.id || Date.now() + i, name: String(t.name).trim(), slug: makeSlug(t.slug || t.name) }
+          )
+          .filter((t: TaxonomyItem) => t.name.length > 0)
+      : existing.tags;
+
+    const sanitizeExternalSourceUrl = (raw: unknown): string => {
+      const val = String(raw || '').trim().slice(0, 500);
+      if (!val) return '';
+      try {
+        const parsed = new URL(val);
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') return parsed.toString();
+      } catch {
+        return '';
+      }
+      return '';
+    };
+
+    const nextFeaturedImage = body.featuredImage !== undefined ? sanitizeAdImageUrl(body.featuredImage) : existing.featuredImage;
+
+    let nextCategories: TaxonomyItem[] = existing.categories;
+    if (body.categories !== undefined || body.category !== undefined) {
+      const cats: TaxonomyItem[] = [];
+      const seen = new Set<string>();
+      const pushCat = (name: string) => {
+        const clean = stripTags(name).trim().slice(0, 60);
+        if (!clean) return;
+        const cSlug = makeSlug(clean);
+        if (seen.has(cSlug)) return;
+        seen.add(cSlug);
+        const found = db.categories.find((c) => c.slug === cSlug);
+        cats.push(found ? { id: found.id, name: found.name, slug: found.slug } : { id: Date.now() + cats.length, name: clean, slug: cSlug });
+      };
+      pushCat(category);
+      if (Array.isArray(body.categories)) {
+        body.categories.forEach((c: TaxonomyItem | string) => {
+          if (typeof c === 'string') pushCat(c);
+          else if (c?.name) pushCat(String(c.name));
+        });
+      }
+      nextCategories = cats;
+    }
+
+    const updated: ArticleRecord = {
+      ...existing,
+      title,
+      slug: body.slug ? makeSlug(String(body.slug)) : existing.slug,
+      excerpt,
+      content,
+      modified: new Date().toISOString(),
+      status: body.status === 'draft' ? 'draft' : body.status === 'published' ? 'published' : existing.status,
+      author: body.author !== undefined ? stripTags(String(body.author)).trim().slice(0, 80) || existing.author : existing.author,
+      editor: body.editor !== undefined ? stripTags(String(body.editor)).trim().slice(0, 80) : existing.editor,
+      sourceName: body.sourceName !== undefined ? stripTags(String(body.sourceName)).trim().slice(0, 100) : existing.sourceName,
+      sourceUrl: body.sourceUrl !== undefined ? sanitizeExternalSourceUrl(body.sourceUrl) : existing.sourceUrl,
+      dateline: body.dateline !== undefined ? stripTags(String(body.dateline)).trim().slice(0, 50) : existing.dateline,
+      photoCredit: body.photoCredit !== undefined ? stripTags(String(body.photoCredit)).trim().slice(0, 100) : existing.photoCredit,
+      category,
+      categorySlug,
+      categories: nextCategories,
+      tags: tagsInput,
+      featuredImage: nextFeaturedImage,
+      imageCaption: body.imageCaption !== undefined ? stripTags(String(body.imageCaption)).trim().slice(0, 260) : existing.imageCaption,
+      sticky: body.sticky !== undefined ? Boolean(body.sticky) : existing.sticky,
+      isPremium: body.isPremium !== undefined ? Boolean(body.isPremium) : existing.isPremium,
+      readTimeMinutes: calcReadTime(content),
+      wordCount: calcWordCount(content),
+      seo: {
+        title: stripTags(String(body.seo?.title ?? existing.seo?.title ?? title)).trim().slice(0, 120),
+        description: stripTags(String(body.seo?.description ?? existing.seo?.description ?? excerpt)).trim().slice(0, 160),
+        canonical: String(body.seo?.canonical ?? existing.seo?.canonical ?? `https://bergulir.com/${existing.slug}/`).trim(),
+        ogImage: nextFeaturedImage,
+      },
+    };
+
+    db.posts[idx] = updated;
+    if (!db.categories.some((c) => c.slug === categorySlug)) {
+      db.categories.push({ id: Date.now(), name: category, slug: categorySlug, count: 1 });
+    }
+    appendAudit('POST_UPDATED', getActor(req).username, getActor(req).role, {
+      target: updated.slug,
+      detail: `${updated.status} · Penulis: ${updated.author}${updated.editor ? ` · Redaktur: ${updated.editor}` : ''}`,
+      ip: getClientIp(req),
+    });
+    recomputeCategoryCounts();
+    saveDatabase(db);
+    res.json(updated);
+  });
+
+  app.post('/api/posts/bulk', requireRole('super_admin', 'editor'), (req, res) => {
+    const ids = Array.isArray(req.body?.ids) ? (req.body.ids as string[]).map(String) : [];
+    const action = String(req.body?.action || '');
+    if (ids.length === 0) {
+      res.status(400).json({ error: 'Pilih minimal satu artikel terlebih dahulu.' });
+      return;
+    }
+    const idSet = new Set(ids);
+    let updated = 0;
+
+    if (action === 'delete') {
+      const before = db.posts.length;
+      db.posts = db.posts.filter((p) => !idSet.has(p.id));
+      db.comments = db.comments.filter((c) => !idSet.has(c.postId));
+      updated = before - db.posts.length;
+    } else {
+      for (const post of db.posts) {
+        if (!idSet.has(post.id)) continue;
+        if (action === 'publish') post.status = 'published';
+        else if (action === 'draft') post.status = 'draft';
+        else if (action === 'premium_on') post.isPremium = true;
+        else if (action === 'premium_off') post.isPremium = false;
+        else if (action === 'sticky_on') post.sticky = true;
+        else if (action === 'sticky_off') post.sticky = false;
+        post.modified = new Date().toISOString();
+        updated += 1;
+      }
+    }
+
+    recomputeCategoryCounts();
+    saveDatabase(db);
+    res.json({ updated });
+  });
+
+  app.delete('/api/posts/:id', requireRole('super_admin', 'editor'), (req, res) => {
+    const idx = db.posts.findIndex((p) => p.id === req.params.id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'Artikel tidak ditemukan' });
+      return;
+    }
+    db.posts.splice(idx, 1);
+    db.comments = db.comments.filter((c) => c.postId !== req.params.id);
+    recomputeCategoryCounts();
+    saveDatabase(db);
+    res.json({ deleted: true });
+  });
+
+  app.get('/api/comments', requireRole('super_admin', 'editor'), (_req, res) => {
+    const enriched = db.comments
+      .map((c) => ({
+        ...c,
+        postTitle: db.posts.find((p) => p.id === c.postId)?.title || 'Artikel',
+      }))
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    res.json(enriched);
+  });
+
+  app.post('/api/comments', (req, res) => {
+    const { postId, authorName, authorEmail, content } = req.body || {};
+    const cleanName = stripTags(String(authorName || '')).slice(0, 80);
+    const cleanContent = stripTags(String(content || '')).slice(0, 1500);
+    if (!postId || !cleanName || !cleanContent) {
+      res.status(400).json({ error: 'Nama dan isi komentar wajib diisi' });
+      return;
+    }
+    const post = db.posts.find((p) => p.id === String(postId));
+    if (!post) {
+      res.status(404).json({ error: 'Artikel tidak ditemukan' });
+      return;
+    }
+    const comment: CommentRecord = {
+      id: `cmt-${Date.now()}`,
+      postId: String(postId),
+      postTitle: post.title,
+      authorName: cleanName,
+      authorEmail: stripTags(String(authorEmail || '')).slice(0, 120),
+      content: cleanContent,
+      createdAt: new Date().toISOString(),
+      status: 'approved',
+    };
+    db.comments.unshift(comment);
+    saveDatabase(db);
+    res.status(201).json(comment);
+  });
+
+  app.patch('/api/comments/:id', requireRole('super_admin', 'editor'), (req, res) => {
+    const comment = db.comments.find((c) => c.id === req.params.id);
+    if (!comment) {
+      res.status(404).json({ error: 'Komentar tidak ditemukan' });
+      return;
+    }
+    comment.status = req.body?.status === 'pending' ? 'pending' : 'approved';
+    saveDatabase(db);
+    res.json(comment);
+  });
+
+  app.delete('/api/comments/:id', requireRole('super_admin', 'editor'), (req, res) => {
+    db.comments = db.comments.filter((c) => c.id !== req.params.id);
+    saveDatabase(db);
+    res.json({ deleted: true });
+  });
+
+  app.get('/api/newsletter', requireRole('super_admin', 'editor'), (_req, res) => {
+    res.json(db.subscribers);
+  });
+
+  app.post('/api/newsletter', (req, res) => {
+    const email = String(req.body?.email || '').trim().toLowerCase();
+    const name = stripTags(String(req.body?.name || 'Pembaca Bergulir')).slice(0, 80);
+    const plan: 'free' | 'plus' = req.body?.plan === 'plus' ? 'plus' : 'free';
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Format email tidak valid' });
+      return;
+    }
+    const existing = db.subscribers.find((s) => s.email === email);
+    if (existing) {
+      if (plan === 'plus') existing.plan = 'plus';
+      saveDatabase(db);
+      res.json(existing);
+      return;
+    }
+    const sub: SubscriberRecord = {
+      id: `sub-${Date.now()}`,
+      email,
+      name,
+      plan,
+      createdAt: new Date().toISOString(),
+    };
+    db.subscribers.unshift(sub);
+    saveDatabase(db);
+    res.status(201).json(sub);
+  });
+
+  app.post('/api/polls', requireRole('super_admin', 'editor'), (req, res) => {
+    const question = stripTags(String(req.body?.question || '')).slice(0, 240);
+    const rawOptions = Array.isArray(req.body?.options)
+      ? req.body.options.map((o: unknown) => stripTags(String(o || '')).trim()).filter(Boolean)
+      : [];
+    if (!question || rawOptions.length < 2) {
+      res.status(400).json({ error: 'Pertanyaan dan minimal 2 opsi pilihan wajib diisi.' });
+      return;
+    }
+    const active = req.body?.active !== false;
+    if (active) {
+      db.polls = db.polls.map((p) => ({ ...p, active: false }));
+    }
+    const poll: PollRecord = {
+      id: `poll-${Date.now()}`,
+      question,
+      active,
+      options: rawOptions.slice(0, 6).map((label: string, idx: number) => ({
+        id: `opt-${Date.now()}-${idx}`,
+        label,
+        votes: 0,
+      })),
+    };
+    db.polls.unshift(poll);
+    saveDatabase(db);
+    res.status(201).json(poll);
+  });
+
+  app.patch('/api/polls/:id', requireRole('super_admin', 'editor'), (req, res) => {
+    const poll = db.polls.find((p) => p.id === req.params.id);
+    if (!poll) {
+      res.status(404).json({ error: 'Jajak pendapat tidak ditemukan' });
+      return;
+    }
+    if (req.body?.active === true) {
+      db.polls = db.polls.map((p) => ({ ...p, active: p.id === poll.id }));
+    } else if (req.body?.active === false) {
+      poll.active = false;
+    }
+    if (req.body?.question) {
+      poll.question = stripTags(String(req.body.question)).slice(0, 240);
+    }
+    saveDatabase(db);
+    res.json(poll);
+  });
+
+  app.delete('/api/polls/:id', requireRole('super_admin', 'editor'), (req, res) => {
+    db.polls = db.polls.filter((p) => p.id !== req.params.id);
+    saveDatabase(db);
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/polls/:id/vote', (req, res) => {
+    const poll = db.polls.find((p) => p.id === req.params.id);
+    if (!poll) {
+      res.status(404).json({ error: 'Jajak pendapat tidak ditemukan' });
+      return;
+    }
+    const option = poll.options.find((o) => o.id === req.body?.optionId);
+    if (!option) {
+      res.status(400).json({ error: 'Pilihan tidak valid' });
+      return;
+    }
+    option.votes += 1;
+    saveDatabase(db);
+    res.json(poll);
+  });
+
+  app.post('/api/categories', requireRole('super_admin', 'editor'), (req, res) => {
+    const name = stripTags(String(req.body?.name || '')).trim().slice(0, 60);
+    if (!name) {
+      res.status(400).json({ error: 'Nama kategori wajib diisi' });
+      return;
+    }
+    const slug = makeSlug(name);
+    if (db.categories.some((c) => c.slug === slug)) {
+      res.status(409).json({ error: 'Kategori dengan nama tersebut sudah ada' });
+      return;
+    }
+    const nextId = db.categories.reduce((m, c) => Math.max(m, Number(c.id || 0)), 0) + 1;
+    const cat: TaxonomyItem = {
+      id: nextId,
+      name,
+      slug,
+      count: 0,
+      description: stripTags(String(req.body?.description || `Kumpulan berita dan laporan terkini rubrik ${name} di Bergulir.com.`)).slice(0, 200),
+    };
+    db.categories.push(cat);
+    recomputeCategoryCounts();
+    saveDatabase(db);
+    res.status(201).json(cat);
+  });
+
+  app.delete('/api/categories/:id', requireRole('super_admin', 'editor'), (req, res) => {
+    const id = Number(req.params.id);
+    const before = db.categories.length;
+    db.categories = db.categories.filter((c) => c.id !== id);
+    if (db.categories.length === before) {
+      res.status(404).json({ error: 'Kategori tidak ditemukan' });
+      return;
+    }
+    saveDatabase(db);
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/ads', requireRole('super_admin', 'editor', 'ad_manager'), (req, res) => {
+    const body = req.body || {};
+    const name = stripTags(String(body.name || '')).trim().slice(0, 100);
+    const adType = normalizeAdType(body.adType);
+    const rawTitle = stripTags(String(body.title || '')).trim().slice(0, 120);
+    const title = rawTitle || (adType === 'adsense' ? 'Unit Google AdSense' : adType === 'network' ? stripTags(String(body.networkName || 'Jaringan Iklan')).slice(0, 60) : '');
+    if (!name || !title) {
+      res.status(400).json({ error: 'Nama slot dan judul iklan wajib diisi' });
+      return;
+    }
+
+    const adClient = String(body.adClient || '').trim().slice(0, 40);
+    if (adType === 'adsense' && adClient && !ADSENSE_CLIENT_RE.test(adClient)) {
+      res.status(400).json({ error: 'Format Publisher ID AdSense tidak valid (contoh: ca-pub-1234567890123456)' });
+      return;
+    }
+    const adSlotId = String(body.adSlotId || '').trim().slice(0, 30);
+    if (adType === 'adsense' && adSlotId && !ADSENSE_SLOT_RE.test(adSlotId)) {
+      res.status(400).json({ error: 'Format Ad Slot ID harus berupa angka (5–20 digit)' });
+      return;
+    }
+
+    const newAd: AdRecord = {
+      id: `ad-${Date.now()}`,
+      name,
+      slot: stripTags(String(body.slot || 'in_feed_banner')).slice(0, 40),
+      active: body.active !== false,
+      adType,
+      networkName: stripTags(String(body.networkName || (adType === 'adsense' ? 'Google AdSense' : adType === 'network' ? 'Adsterra / Kustom' : 'Iklan Mandiri'))).slice(0, 60),
+      adClient,
+      adSlotId,
+      adFormat: normalizeAdFormat(body.adFormat),
+      customCode: typeof body.customCode === 'string' ? body.customCode.slice(0, 10000) : '',
+      title,
+      subtitle: stripTags(String(body.subtitle || '')).slice(0, 220),
+      ctaText: stripTags(String(body.ctaText || 'Selengkapnya')).slice(0, 40),
+      targetUrl: sanitizeAdTargetUrl(body.targetUrl),
+      imageUrl: sanitizeAdImageUrl(body.imageUrl),
+      sizeLabel: stripTags(String(body.sizeLabel || 'Responsif')).slice(0, 80),
+      priceLabel: stripTags(String(body.priceLabel || 'Hubungi Redaksi')).slice(0, 60),
+      sponsorName: stripTags(String(body.sponsorName || '')).slice(0, 80),
+      expiresAt: String(body.expiresAt || '').trim().slice(0, 30),
+      impressions: 0,
+      clicks: 0,
+    };
+    db.ads.unshift(newAd);
+    saveDatabase(db);
+    res.status(201).json(newAd);
+  });
+
+  app.patch('/api/ads/:id', requireRole('super_admin', 'editor', 'ad_manager'), (req, res) => {
+    const ad = db.ads.find((a) => a.id === req.params.id);
+    if (!ad) {
+      res.status(404).json({ error: 'Slot iklan tidak ditemukan' });
+      return;
+    }
+    const body = req.body || {};
+    const nextType = body.adType !== undefined ? normalizeAdType(body.adType) : normalizeAdType(ad.adType);
+    if (body.adClient !== undefined) {
+      const cleanClient = String(body.adClient || '').trim().slice(0, 40);
+      if (nextType === 'adsense' && cleanClient && !ADSENSE_CLIENT_RE.test(cleanClient)) {
+        res.status(400).json({ error: 'Format Publisher ID AdSense tidak valid (contoh: ca-pub-1234567890123456)' });
+        return;
+      }
+      ad.adClient = cleanClient;
+    }
+    if (body.adSlotId !== undefined) {
+      const cleanSlotId = String(body.adSlotId || '').trim().slice(0, 30);
+      if (nextType === 'adsense' && cleanSlotId && !ADSENSE_SLOT_RE.test(cleanSlotId)) {
+        res.status(400).json({ error: 'Format Ad Slot ID harus berupa angka (5–20 digit)' });
+        return;
+      }
+      ad.adSlotId = cleanSlotId;
+    }
+
+    if (body.active !== undefined) ad.active = Boolean(body.active);
+    if (body.adType !== undefined) ad.adType = nextType;
+    if (body.networkName !== undefined) ad.networkName = stripTags(String(body.networkName)).slice(0, 60);
+    if (body.adFormat !== undefined) ad.adFormat = normalizeAdFormat(body.adFormat);
+    if (body.customCode !== undefined && typeof body.customCode === 'string') ad.customCode = body.customCode.slice(0, 10000);
+    if (body.name !== undefined) ad.name = stripTags(String(body.name)).slice(0, 100);
+    if (body.slot !== undefined) ad.slot = stripTags(String(body.slot)).slice(0, 40);
+    if (body.title !== undefined) ad.title = stripTags(String(body.title)).slice(0, 120);
+    if (body.subtitle !== undefined) ad.subtitle = stripTags(String(body.subtitle)).slice(0, 220);
+    if (body.ctaText !== undefined) ad.ctaText = stripTags(String(body.ctaText)).slice(0, 40);
+    if (body.targetUrl !== undefined) ad.targetUrl = sanitizeAdTargetUrl(body.targetUrl);
+    if (body.imageUrl !== undefined) ad.imageUrl = sanitizeAdImageUrl(body.imageUrl);
+    if (body.sizeLabel !== undefined) ad.sizeLabel = stripTags(String(body.sizeLabel)).slice(0, 80);
+    if (body.priceLabel !== undefined) ad.priceLabel = stripTags(String(body.priceLabel)).slice(0, 60);
+    if (body.sponsorName !== undefined) ad.sponsorName = stripTags(String(body.sponsorName)).slice(0, 80);
+    if (body.expiresAt !== undefined) ad.expiresAt = String(body.expiresAt).trim().slice(0, 30);
+    saveDatabase(db);
+    res.json(ad);
+  });
+
+  app.get('/api/ad-settings', requireRole('super_admin', 'ad_manager'), (_req, res) => {
+    res.json({
+      ...DEFAULT_AD_SETTINGS,
+      ...(db.meta.adSettings || {}),
+    });
+  });
+
+  app.patch('/api/ad-settings', requireRole('super_admin', 'ad_manager'), (req, res) => {
+    const body = req.body || {};
+    const current: AdNetworkSettingsRecord = {
+      ...DEFAULT_AD_SETTINGS,
+      ...(db.meta.adSettings || {}),
+    };
+    const nextPublisherId =
+      body.adsensePublisherId !== undefined
+        ? String(body.adsensePublisherId || '').trim().slice(0, 40)
+        : current.adsensePublisherId;
+    if (nextPublisherId && !ADSENSE_CLIENT_RE.test(nextPublisherId)) {
+      res.status(400).json({ error: 'Format Publisher ID AdSense tidak valid (contoh: ca-pub-1234567890123456)' });
+      return;
+    }
+
+    db.meta.adSettings = {
+      adsenseEnabled: body.adsenseEnabled !== undefined ? Boolean(body.adsenseEnabled) : current.adsenseEnabled,
+      adsensePublisherId: nextPublisherId,
+      autoAdsEnabled: body.autoAdsEnabled !== undefined ? Boolean(body.autoAdsEnabled) : current.autoAdsEnabled,
+      hideForMembers: body.hideForMembers !== undefined ? Boolean(body.hideForMembers) : current.hideForMembers,
+      showPlaceholders: body.showPlaceholders !== undefined ? Boolean(body.showPlaceholders) : current.showPlaceholders,
+      headerScript:
+        body.headerScript !== undefined && typeof body.headerScript === 'string'
+          ? body.headerScript.slice(0, 10000)
+          : current.headerScript,
+      adsTxt:
+        body.adsTxt !== undefined && typeof body.adsTxt === 'string'
+          ? body.adsTxt.slice(0, 20000)
+          : current.adsTxt,
+    };
+    saveDatabase(db);
+    res.json(db.meta.adSettings);
+  });
+
+  app.delete('/api/ads/:id', requireRole('super_admin', 'editor', 'ad_manager'), (req, res) => {
+    const before = db.ads.length;
+    db.ads = db.ads.filter((a) => a.id !== req.params.id);
+    if (db.ads.length === before) {
+      res.status(404).json({ error: 'Slot iklan tidak ditemukan' });
+      return;
+    }
+    saveDatabase(db);
+    res.json({ deleted: true });
+  });
+
+  app.post('/api/ads/:id/track', (req, res) => {
+    const ad = db.ads.find((a) => a.id === req.params.id);
+    if (!ad) {
+      res.status(404).json({ error: 'Slot iklan tidak ditemukan' });
+      return;
+    }
+    const type = req.body?.type === 'click' ? 'click' : 'impression';
+    if (type === 'click') {
+      ad.clicks = (ad.clicks || 0) + 1;
+    } else {
+      ad.impressions = (ad.impressions || 0) + 1;
+    }
+    saveDatabase(db);
+    res.json({ impressions: ad.impressions || 0, clicks: ad.clicks || 0 });
+  });
+
+  app.get('/api/ad-inquiries', requireRole('super_admin', 'editor', 'ad_manager'), (_req, res) => {
+    res.json(db.adInquiries || []);
+  });
+
+  app.post('/api/ad-inquiries', (req, res) => {
+    const companyName = stripTags(String(req.body?.companyName || '')).slice(0, 120);
+    const contactName = stripTags(String(req.body?.contactName || '')).slice(0, 100);
+    const email = String(req.body?.email || '').trim().slice(0, 120);
+    const phone = stripTags(String(req.body?.phone || '')).slice(0, 40);
+    const packageName = stripTags(String(req.body?.packageName || 'Banner Sidebar')).slice(0, 100);
+    const budget = stripTags(String(req.body?.budget || '')).slice(0, 60);
+    const startDate = String(req.body?.startDate || '').trim().slice(0, 30);
+    const duration = stripTags(String(req.body?.duration || '1 Bulan')).slice(0, 40);
+    const notes = stripTags(String(req.body?.notes || '')).slice(0, 2000);
+
+    if (!companyName || !contactName || !email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      res.status(400).json({ error: 'Nama instansi/usaha, nama kontak, dan email valid wajib diisi.' });
+      return;
+    }
+    const inquiry: AdInquiryRecord = {
+      id: `inq-${Date.now()}`,
+      companyName,
+      contactName,
+      email,
+      phone,
+      packageName,
+      budget,
+      startDate,
+      duration,
+      notes,
+      status: 'baru',
+      createdAt: new Date().toISOString(),
+    };
+    if (!db.adInquiries) db.adInquiries = [];
+    db.adInquiries.unshift(inquiry);
+    saveDatabase(db);
+    res.status(201).json(inquiry);
+  });
+
+  app.patch('/api/ad-inquiries/:id', requireRole('super_admin', 'editor', 'ad_manager'), (req, res) => {
+    const inq = (db.adInquiries || []).find((i) => i.id === req.params.id);
+    if (!inq) {
+      res.status(404).json({ error: 'Pesanan iklan tidak ditemukan' });
+      return;
+    }
+    const valid = ['baru', 'dihubungi', 'aktif', 'selesai'];
+    if (valid.includes(req.body?.status)) {
+      inq.status = req.body.status;
+    }
+    saveDatabase(db);
+    res.json(inq);
+  });
+
+  app.delete('/api/ad-inquiries/:id', requireRole('super_admin', 'editor', 'ad_manager'), (req, res) => {
+    if (!db.adInquiries) db.adInquiries = [];
+    db.adInquiries = db.adInquiries.filter((i) => i.id !== req.params.id);
+    saveDatabase(db);
+    res.json({ deleted: true });
+  });
+
+  app.patch('/api/settings/paywall', requireRole('super_admin'), (req, res) => {
+    db.meta.paywallEnabled = Boolean(req.body?.enabled);
+    saveDatabase(db);
+    res.json({ paywallEnabled: db.meta.paywallEnabled });
+  });
+
+  app.get('/api/tips', requireRole('super_admin', 'editor'), (_req, res) => {
+    res.json(db.tips || []);
+  });
+
+  app.post('/api/tips', (req, res) => {
+    const name = stripTags(String(req.body?.name || '')).slice(0, 80);
+    const email = String(req.body?.email || '').trim().slice(0, 120);
+    const subject = stripTags(String(req.body?.subject || 'Redaksi')).slice(0, 40);
+    const message = stripTags(String(req.body?.message || '')).slice(0, 2000);
+    if (!name || !email || !message) {
+      res.status(400).json({ error: 'Nama, email, dan pesan wajib diisi' });
+      return;
+    }
+    const tip: TipRecord = {
+      id: `tip-${Date.now()}`,
+      name,
+      email,
+      subject,
+      message,
+      createdAt: new Date().toISOString(),
+    };
+    if (!db.tips) db.tips = [];
+    db.tips.unshift(tip);
+    saveDatabase(db);
+    res.status(201).json(tip);
+  });
+
+  app.delete('/api/tips/:id', requireRole('super_admin', 'editor'), (req, res) => {
+    if (!db.tips) db.tips = [];
+    db.tips = db.tips.filter((t) => t.id !== req.params.id);
+    saveDatabase(db);
+    res.json({ deleted: true });
+  });
+
+  app.get('/api/analytics', requireAuth, (_req, res) => {
+    const published = db.posts.filter((p) => p.status === 'published');
+    const totalWords = db.posts.reduce((s, p) => s + (p.wordCount || 0), 0);
+    const totalViews = db.posts.reduce((s, p) => s + (p.views || 0), 0);
+    const avgReadTime = published.length
+      ? Number((published.reduce((s, p) => s + (p.readTimeMinutes || 1), 0) / published.length).toFixed(1))
+      : 0;
+    const seoComplete = db.posts.filter((p) => p.seo?.title && p.seo?.description).length;
+    const imagesReady = db.posts.filter((p) => Boolean(p.featuredImage)).length;
+
+    const monthlyMap = new Map<string, { month: string; count: number; views: number }>();
+    for (const p of published) {
+      const m = p.date.slice(0, 7);
+      const cur = monthlyMap.get(m) || { month: m, count: 0, views: 0 };
+      cur.count += 1;
+      cur.views += p.views || 0;
+      monthlyMap.set(m, cur);
+    }
+    const monthlyPosts = Array.from(monthlyMap.values())
+      .sort((a, b) => a.month.localeCompare(b.month))
+      .slice(-12);
+
+    const catMap = new Map<string, { name: string; count: number; views: number }>();
+    for (const p of published) {
+      const cur = catMap.get(p.category) || { name: p.category, count: 0, views: 0 };
+      cur.count += 1;
+      cur.views += p.views || 0;
+      catMap.set(p.category, cur);
+    }
+    const categoryBreakdown = Array.from(catMap.values()).sort((a, b) => b.count - a.count);
+
+    const topArticles = published
+      .slice()
+      .sort((a, b) => (b.views || 0) - (a.views || 0))
+      .slice(0, 7)
+      .map((p) => ({
+        id: p.id,
+        slug: p.slug,
+        title: p.title,
+        category: p.category,
+        views: p.views || 0,
+        date: p.date,
+      }));
+
+    res.json({
+      summary: {
+        totalPosts: db.posts.length,
+        publishedPosts: published.length,
+        draftPosts: db.posts.length - published.length,
+        premiumPosts: db.posts.filter((p) => p.isPremium).length,
+        totalViews,
+        totalWords,
+        avgReadTime,
+        totalSubscribers: db.subscribers.length,
+        totalComments: db.comments.length,
+        seoCompletePercent: db.posts.length ? Math.round((seoComplete / db.posts.length) * 100) : 100,
+        imagesReadyPercent: db.posts.length ? Math.round((imagesReady / db.posts.length) * 100) : 100,
+      },
+      monthlyPosts,
+      categoryBreakdown,
+      topArticles,
+    });
+  });
+
+  app.post('/api/sync-wordpress', requireRole('super_admin'), async (req, res) => {
+    const rawSource = String(req.body?.sourceUrl || db.meta.sourceUrl || 'https://bergulir.com').trim().replace(/\/+$/, '');
+    const safeUrl = isSafeExternalWpUrl(rawSource);
+    if (!safeUrl) {
+      res.status(400).json({ error: 'Alamat WordPress tidak valid atau tidak diizinkan.' });
+      return;
+    }
+
+    try {
+      const base = `${safeUrl.origin}/wp-json/wp/v2`;
+      const [catsRes, tagsRes, pagesRes] = await Promise.all([
+        fetchWpJson(`${base}/categories?per_page=100`),
+        fetchWpJson(`${base}/tags?per_page=100`),
+        fetchWpJson(`${base}/pages?per_page=100`),
+      ]);
+
+      const firstPostsRes = await fetchWpJson(`${base}/posts?per_page=50&page=1&_embed=1`);
+      const totalPages = Math.min(20, Number(firstPostsRes.headers.get('x-wp-totalpages') || 1));
+      const rawPosts: Array<Record<string, any>> = Array.isArray(firstPostsRes.data) ? [...firstPostsRes.data] : [];
+
+      for (let p = 2; p <= totalPages; p++) {
+        const pageRes = await fetchWpJson(`${base}/posts?per_page=50&page=${p}&_embed=1`);
+        if (Array.isArray(pageRes.data)) rawPosts.push(...pageRes.data);
+      }
+
+      const catList: Array<Record<string, any>> = Array.isArray(catsRes.data) ? catsRes.data : [];
+      const tagList: Array<Record<string, any>> = Array.isArray(tagsRes.data) ? tagsRes.data : [];
+      const pageList: Array<Record<string, any>> = Array.isArray(pagesRes.data) ? pagesRes.data : [];
+
+      const catMap = new Map(catList.map((c) => [c.id, c]));
+      const tagMap = new Map(tagList.map((t) => [t.id, t]));
+
+      let addedPosts = 0;
+      let updatedPosts = 0;
+
+      for (const p of rawPosts) {
+        const wpId = Number(p.id);
+        const embeddedMedia = p._embedded?.['wp:featuredmedia']?.[0];
+        const imageUrl =
+          embeddedMedia?.source_url ||
+          embeddedMedia?.media_details?.sizes?.large?.source_url ||
+          p.yoast_head_json?.og_image?.[0]?.url ||
+          '';
+        const authorRaw = p._embedded?.author?.[0]?.name || 'Redaksi Bergulir';
+        const authorName = authorRaw === 'admin' ? 'Redaksi Bergulir' : authorRaw;
+
+        const categories = (p.categories || [])
+          .map((id: number) => {
+            const c = catMap.get(id);
+            return c ? { id: c.id, name: c.name, slug: c.slug } : null;
+          })
+          .filter(Boolean) as TaxonomyItem[];
+
+        const tags = (p.tags || [])
+          .map((id: number) => {
+            const t = tagMap.get(id);
+            return t ? { id: t.id, name: t.name, slug: t.slug } : null;
+          })
+          .filter(Boolean) as TaxonomyItem[];
+
+        const primaryCategory =
+          categories.find((c) => c.slug !== 'berita' && c.slug !== 'uncategorized') ||
+          categories[0] || { id: 2, name: 'Berita', slug: 'berita' };
+
+        const contentHtml = sanitizeServerHtml(p.content?.rendered || '');
+        const cleanExcerpt =
+          stripTags(p.excerpt?.rendered || '').slice(0, 260) || `${stripTags(contentHtml).slice(0, 220)}…`;
+
+        const existingIndex = db.posts.findIndex((item) => item.wpId === wpId || item.slug === p.slug);
+        if (existingIndex >= 0) {
+          const prev = db.posts[existingIndex];
+          if (new Date(p.modified || p.date).getTime() > new Date(prev.modified || prev.date).getTime()) {
+            db.posts[existingIndex] = {
+              ...prev,
+              title: decodeHtmlEntities(p.title?.rendered || prev.title),
+              excerpt: cleanExcerpt,
+              content: contentHtml,
+              modified: p.modified || p.date,
+              featuredImage: imageUrl || prev.featuredImage,
+              categories,
+              tags,
+              category: primaryCategory.name,
+              categorySlug: primaryCategory.slug,
+              wordCount: calcWordCount(contentHtml),
+              readTimeMinutes: calcReadTime(contentHtml),
+            };
+            updatedPosts += 1;
+          }
+        } else {
+          db.posts.push({
+            id: String(wpId),
+            wpId,
+            slug: String(p.slug || makeSlug(p.title?.rendered || `post-${wpId}`)),
+            title: decodeHtmlEntities(p.title?.rendered || ''),
+            excerpt: cleanExcerpt,
+            content: contentHtml,
+            date: p.date || new Date().toISOString(),
+            modified: p.modified || p.date || new Date().toISOString(),
+            status: p.status === 'publish' ? 'published' : 'draft',
+            author: authorName,
+            category: primaryCategory.name,
+            categorySlug: primaryCategory.slug,
+            categories,
+            tags,
+            featuredImage: imageUrl,
+            imageCaption: stripTags(embeddedMedia?.caption?.rendered || ''),
+            originalUrl: p.link,
+            readTimeMinutes: calcReadTime(contentHtml),
+            wordCount: calcWordCount(contentHtml),
+            sticky: Boolean(p.sticky),
+            isPremium: false,
+            views: 150,
+            seo: {
+              title: decodeHtmlEntities(p.yoast_head_json?.title || p.title?.rendered || ''),
+              description: decodeHtmlEntities(p.yoast_head_json?.description || cleanExcerpt).slice(0, 160),
+              canonical: p.yoast_head_json?.canonical || p.link || `${safeUrl.origin}/${p.slug}/`,
+              ogImage: imageUrl,
+            },
+            source: 'wordpress-migration',
+          });
+          addedPosts += 1;
+        }
+      }
+
+      db.posts.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+
+      db.categories = catList
+        .filter((c) => c.slug !== 'uncategorized')
+        .map((c) => ({
+          id: c.id,
+          name: c.name,
+          slug: c.slug,
+          count: c.count || 0,
+          description: c.description || `Kumpulan berita dan laporan terkini rubrik ${c.name} di Bergulir.com.`,
+        }));
+
+      db.tags = tagList.map((t) => ({ id: t.id, name: t.name, slug: t.slug, count: t.count || 0 }));
+
+      if (pageList.length > 0) {
+        db.pages = pageList.map((p) => ({
+          id: String(p.id),
+          slug: String(p.slug),
+          title: decodeHtmlEntities(p.title?.rendered || ''),
+          content: sanitizeServerHtml(p.content?.rendered || ''),
+          modified: p.modified || new Date().toISOString(),
+        }));
+      }
+
+      recomputeCategoryCounts();
+      const now = new Date().toISOString();
+      db.meta.lastSyncedAt = now;
+      db.meta.totalPostsMigrated = db.posts.length;
+      db.meta.totalCategoriesMigrated = db.categories.length;
+      db.meta.totalTagsMigrated = db.tags.length;
+      db.meta.totalPagesMigrated = db.pages.length;
+      saveDatabase(db);
+
+      res.json({
+        sourceUrl: safeUrl.origin,
+        fetchedPosts: rawPosts.length,
+        addedPosts,
+        updatedPosts,
+        totalPostsNow: db.posts.length,
+        categoriesCount: db.categories.length,
+        tagsCount: db.tags.length,
+        pagesCount: db.pages.length,
+        syncedAt: now,
+      });
+    } catch (error) {
+      res.status(502).json({
+        error: error instanceof Error ? error.message : 'Gagal terhubung ke REST API WordPress',
+      });
+    }
+  });
+
+  app.post('/api/import-wxr', requireRole('super_admin'), (req, res) => {
+    const xml = String(req.body?.xmlContent || '');
+    if (!xml.includes('<item>') && !xml.includes('<rss')) {
+      res.status(400).json({ error: 'Berkas bukan format WordPress WXR XML yang valid.' });
+      return;
+    }
+
+    const items = xml.split(/<item>/i).slice(1);
+    let importedPosts = 0;
+    let importedPages = 0;
+
+    for (const rawItem of items) {
+      const itemBlock = rawItem.split(/<\/item>/i)[0] || '';
+      const postType = extractTagContent(itemBlock, 'wp:post_type') || 'post';
+      const status = extractTagContent(itemBlock, 'wp:status') || 'publish';
+      if (status !== 'publish' && status !== 'draft') continue;
+      const title = extractTagContent(itemBlock, 'title');
+      if (!title) continue;
+      const rawContent = extractTagContent(itemBlock, 'content:encoded');
+      const content = sanitizeServerHtml(rawContent);
+      const slug = extractTagContent(itemBlock, 'wp:post_name') || makeSlug(title);
+      const pubDate = extractTagContent(itemBlock, 'wp:post_date') || new Date().toISOString();
+
+      if (postType === 'page') {
+        if (!db.pages.some((pg) => pg.slug === slug)) {
+          db.pages.push({
+            id: `wxr-page-${Date.now()}-${importedPages}`,
+            slug,
+            title,
+            content,
+            modified: pubDate,
+          });
+          importedPages += 1;
+        }
+      } else if (postType === 'post') {
+        if (!db.posts.some((p) => p.slug === slug)) {
+          const catMatch = itemBlock.match(/<category domain="category"[^>]*><!\[CDATA\[([^\]]+)\]\]><\/category>/i);
+          const category = catMatch ? catMatch[1].trim() : 'Berita';
+          const categorySlug = makeSlug(category);
+          const excerpt = extractTagContent(itemBlock, 'excerpt:encoded') || `${stripTags(content).slice(0, 220)}…`;
+
+          db.posts.push({
+            id: `wxr-${Date.now()}-${importedPosts}`,
+            slug,
+            title,
+            excerpt,
+            content,
+            date: new Date(pubDate).toString() === 'Invalid Date' ? new Date().toISOString() : new Date(pubDate).toISOString(),
+            modified: new Date().toISOString(),
+            status: status === 'publish' ? 'published' : 'draft',
+            author: extractTagContent(itemBlock, 'dc:creator') || 'Redaksi Bergulir',
+            category,
+            categorySlug,
+            categories: [{ id: Date.now(), name: category, slug: categorySlug }],
+            tags: [],
+            featuredImage: '',
+            readTimeMinutes: calcReadTime(content),
+            wordCount: calcWordCount(content),
+            sticky: false,
+            isPremium: false,
+            views: 0,
+            seo: {
+              title,
+              description: stripTags(excerpt).slice(0, 160),
+              canonical: `https://bergulir.com/${slug}/`,
+              ogImage: '',
+            },
+            source: 'wxr-import',
+          });
+          importedPosts += 1;
+        }
+      }
+    }
+
+    db.posts.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+    recomputeCategoryCounts();
+    saveDatabase(db);
+
+    res.json({ importedPosts, importedPages, totalPostsNow: db.posts.length });
+  });
+
+  app.get('/api/export/json', requireRole('super_admin', 'editor'), (_req, res) => {
+    const safeExport = { ...db, adminUsers: undefined, auditLogs: undefined };
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="bergulir-node-backup.json"');
+    res.send(JSON.stringify(safeExport, null, 2));
+  });
+
+  app.get('/api/export/csv', requireRole('super_admin', 'editor'), (_req, res) => {
+    const header = ['id', 'slug', 'title', 'category', 'author', 'status', 'date', 'views', 'wordCount', 'isPremium', 'featuredImage', 'originalUrl'];
+    const rows = db.posts.map((p) =>
+      [p.id, p.slug, p.title, p.category, p.author, p.status, p.date, p.views, p.wordCount, p.isPremium, p.featuredImage, p.originalUrl || '']
+        .map(escapeCsvCell)
+        .join(',')
+    );
+    res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="bergulir-artikel-arsip.csv"');
+    res.send([header.join(','), ...rows].join('\n'));
+  });
+
+  app.get('/api/rss.xml', (req, res) => {
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    const latest = db.posts.filter((p) => p.status === 'published').slice(0, 40);
+    const itemsXml = latest
+      .map(
+        (p) => `
+    <item>
+      <title>${escapeXml(p.title)}</title>
+      <link>${escapeXml(`${baseUrl}/?artikel=${encodeURIComponent(p.slug)}`)}</link>
+      <guid isPermaLink="false">${escapeXml(p.id)}</guid>
+      <pubDate>${new Date(p.date).toUTCString()}</pubDate>
+      <category>${escapeXml(p.category)}</category>
+      <description>${escapeXml(p.excerpt)}</description>
+    </item>`
+      )
+      .join('');
+
+    const rss = `<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:atom="http://www.w3.org/2005/Atom">
+  <channel>
+    <title>Bergulir.com — Fakta yang Terus Bergulir</title>
+    <link>${escapeXml(baseUrl)}</link>
+    <description>Portal berita digital modern Bergulir.com</description>
+    <language>id-ID</language>
+    <lastBuildDate>${new Date().toUTCString()}</lastBuildDate>
+    <atom:link href="${escapeXml(`${baseUrl}/api/rss.xml`)}" rel="self" type="application/rss+xml" />${itemsXml}
+  </channel>
+</rss>`;
+
+    res.setHeader('Content-Type', 'application/rss+xml; charset=utf-8');
+    res.send(rss);
+  });
+
+  app.get('/api/seo-audit', requireRole('super_admin', 'editor', 'writer'), (_req, res) => {
+    const published = db.posts.filter((p) => p.status === 'published');
+    let missingDescCount = 0;
+    let longTitleCount = 0;
+    let missingImageCount = 0;
+    let missingTagsCount = 0;
+    let completeMetaCount = 0;
+
+    const issues: Array<{
+      id: string;
+      slug: string;
+      title: string;
+      category: string;
+      views: number;
+      problems: string[];
+    }> = [];
+
+    for (const p of published) {
+      const problems: string[] = [];
+      const desc = (p.seo?.description || '').trim();
+      const seoTitle = (p.seo?.title || p.title || '').trim();
+      if (!desc || desc.length < 70) {
+        missingDescCount += 1;
+        problems.push('Deskripsi SEO kurang dari 70 karakter');
+      }
+      if (seoTitle.length > 75) {
+        longTitleCount += 1;
+        problems.push('Judul SEO terlalu panjang (>75 karakter)');
+      }
+      if (!p.featuredImage) {
+        missingImageCount += 1;
+        problems.push('Foto utama belum tersedia');
+      }
+      if (!p.tags || p.tags.length === 0) {
+        missingTagsCount += 1;
+        problems.push('Belum ada tag topik');
+      }
+      if (problems.length === 0) {
+        completeMetaCount += 1;
+      } else {
+        issues.push({
+          id: p.id,
+          slug: p.slug,
+          title: p.title,
+          category: p.category,
+          views: p.views || 0,
+          problems,
+        });
+      }
+    }
+
+    const total = published.length || 1;
+    const score = Math.max(
+      0,
+      Math.min(
+        100,
+        Math.round(
+          ((total - missingDescCount) / total) * 35 +
+            ((total - missingImageCount) / total) * 30 +
+            ((total - missingTagsCount) / total) * 20 +
+            ((total - longTitleCount) / total) * 15
+        )
+      )
+    );
+
+    const avgWords = published.length
+      ? Math.round(published.reduce((s, p) => s + (p.wordCount || 0), 0) / published.length)
+      : 0;
+
+    const promoteCandidates = published
+      .slice()
+      .filter((p) => Boolean(p.featuredImage))
+      .sort((a, b) => (b.views || 0) * 1.2 + (b.readTimeMinutes || 1) * 50 - ((a.views || 0) * 1.2 + (a.readTimeMinutes || 1) * 50))
+      .slice(0, 8)
+      .map((p) => ({
+        id: p.id,
+        slug: p.slug,
+        title: p.title,
+        category: p.category,
+        views: p.views || 0,
+        readTimeMinutes: p.readTimeMinutes || 1,
+        date: p.date,
+      }));
+
+    res.json({
+      score,
+      totalPublished: published.length,
+      completeMetaCount,
+      missingDescCount,
+      longTitleCount,
+      missingImageCount,
+      missingTagsCount,
+      avgWords,
+      issues: issues.slice(0, 25),
+      promoteCandidates,
+    });
+  });
+
+  app.post('/api/seo/auto-fix', requireRole('super_admin', 'editor'), (req, res) => {
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    let updatedCount = 0;
+
+    for (const p of db.posts) {
+      let changed = false;
+      const plain = stripTags(p.content || p.excerpt || p.title);
+      const currentDesc = (p.seo?.description || '').trim();
+      const currentTitle = (p.seo?.title || '').trim();
+
+      const nextTitle =
+        currentTitle && currentTitle.length <= 75
+          ? currentTitle
+          : `${p.title.slice(0, 58).trim()}${p.title.length > 58 ? '…' : ''} | Bergulir.com`;
+
+      const nextDesc =
+        currentDesc.length >= 90 && currentDesc.length <= 160
+          ? currentDesc
+          : `${plain.slice(0, 148).trim()}${plain.length > 148 ? '…' : ''}`;
+
+      const nextCanonical = `${baseUrl}/?artikel=${encodeURIComponent(p.slug)}`;
+
+      if (
+        p.seo?.title !== nextTitle ||
+        p.seo?.description !== nextDesc ||
+        p.seo?.canonical !== nextCanonical ||
+        (p.featuredImage && p.seo?.ogImage !== p.featuredImage)
+      ) {
+        p.seo = {
+          title: nextTitle,
+          description: nextDesc,
+          canonical: nextCanonical,
+          ogImage: p.featuredImage || p.seo?.ogImage || '',
+        };
+        changed = true;
+      }
+
+      if (!p.tags || p.tags.length === 0) {
+        const autoTagName = p.category || 'Sulawesi Tengah';
+        p.tags = [
+          { id: Date.now() + updatedCount, name: autoTagName, slug: makeSlug(autoTagName) },
+          { id: Date.now() + updatedCount + 1, name: 'Sulawesi Tengah', slug: 'sulawesi-tengah' },
+        ];
+        changed = true;
+      }
+
+      if (changed) updatedCount += 1;
+    }
+
+    if (updatedCount > 0) saveDatabase(db);
+    res.json({ updatedCount, totalPosts: db.posts.length });
+  });
+
+  app.get('/robots.txt', (req, res) => {
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    const txt = `User-agent: *
+Allow: /
+Disallow: /api/export/
+Disallow: /api/ad-inquiries
+Disallow: /api/tips
+Disallow: /api/newsletter
+
+User-agent: Googlebot-News
+Allow: /
+
+Sitemap: ${baseUrl}/sitemap.xml
+Sitemap: ${baseUrl}/api/sitemap-news.xml
+`;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(txt);
+  });
+
+  app.get('/ads.txt', (_req, res) => {
+    const content = db.meta.adSettings?.adsTxt?.trim() || DEFAULT_AD_SETTINGS.adsTxt;
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.send(`${content}\n`);
+  });
+
+  const sendSitemapXml = (req: express.Request, res: express.Response) => {
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    const published = db.posts.filter((p) => p.status === 'published');
+    const urls = [
+      `<url><loc>${escapeXml(baseUrl)}</loc><changefreq>hourly</changefreq><priority>1.0</priority></url>`,
+      `<url><loc>${escapeXml(`${baseUrl}/?view=index`)}</loc><changefreq>hourly</changefreq><priority>0.9</priority></url>`,
+      `<url><loc>${escapeXml(`${baseUrl}/?view=iklan`)}</loc><changefreq>monthly</changefreq><priority>0.6</priority></url>`,
+      ...published.map(
+        (p) =>
+          `<url><loc>${escapeXml(`${baseUrl}/?artikel=${encodeURIComponent(p.slug)}`)}</loc><lastmod>${escapeXml(
+            (p.modified || p.date).slice(0, 10)
+          )}</lastmod><changefreq>weekly</changefreq><priority>0.8</priority></url>`
+      ),
+      ...db.pages.map(
+        (pg) =>
+          `<url><loc>${escapeXml(`${baseUrl}/?halaman=${encodeURIComponent(pg.slug)}`)}</loc><changefreq>monthly</changefreq><priority>0.5</priority></url>`
+      ),
+    ].join('\n  ');
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+  ${urls}
+</urlset>`;
+
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.send(xml);
+  };
+
+  app.get('/api/sitemap.xml', sendSitemapXml);
+  app.get('/sitemap.xml', sendSitemapXml);
+
+  app.get('/api/sitemap-news.xml', (req, res) => {
+    const baseUrl = `${req.protocol}://${req.get('host')}`;
+    const recent = db.posts.filter((p) => p.status === 'published').slice(0, 100);
+    const items = recent
+      .map(
+        (p) => `  <url>
+    <loc>${escapeXml(`${baseUrl}/?artikel=${encodeURIComponent(p.slug)}`)}</loc>
+    <news:news>
+      <news:publication>
+        <news:name>Bergulir.com</news:name>
+        <news:language>id</news:language>
+      </news:publication>
+      <news:publication_date>${escapeXml(new Date(p.date).toISOString())}</news:publication_date>
+      <news:title>${escapeXml(p.title)}</news:title>
+    </news:news>${
+      p.featuredImage
+        ? `\n    <image:image>\n      <image:loc>${escapeXml(p.featuredImage)}</image:loc>\n      <image:title>${escapeXml(p.title)}</image:title>\n    </image:image>`
+        : ''
+    }
+  </url>`
+      )
+      .join('\n');
+
+    const xml = `<?xml version="1.0" encoding="UTF-8"?>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:news="http://www.google.com/schemas/sitemap-news/0.9"
+        xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">
+${items}
+</urlset>`;
+
+    res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+    res.send(xml);
+  });
+
+  if (process.env.NODE_ENV !== 'production') {
+    const vite = await createViteServer({
+      server: { middlewareMode: true, hmr: process.env.DISABLE_HMR !== 'true' },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.join(__dirname, 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT || 3000);
+  app.listen(port, '0.0.0.0', () => {
+    console.log(`Bergulir.com Node.js server berjalan di http://localhost:${port} (${db.posts.length} artikel dimigrasi)`);
+  });
+}
+
+startServer().catch((err) => {
+  console.error('Gagal memulai server Bergulir.com:', err);
+  process.exit(1);
+});
