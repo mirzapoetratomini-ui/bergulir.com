@@ -30,6 +30,7 @@ import { resolveMediaUrl, slugify, stripHtml } from '../lib/format';
 import {
   extractFirstParagraphExcerpt,
   htmlToSimpleText,
+  isInternalBergulirUrl,
   looksLikeRawHtml,
   simpleTextToCleanHtml,
 } from '../lib/articleFormat';
@@ -398,13 +399,14 @@ export function ArticleEditorModal({
     const title = relatedTitle.trim().replace(/[\[\]]/g, '');
     const url = relatedUrl.trim();
     if (!title) return;
-    if (url && !isValidHttpUrl(url) && !url.startsWith('/')) {
-      setFormError('URL Baca Juga harus diawali https://, http://, atau /.');
+    if (!url || !isInternalBergulirUrl(url)) {
+      setFormError(
+        'Tautan Baca Juga hanya boleh menuju artikel internal Bergulir.com (contoh: /?artikel=slug-berita atau https://bergulir.com/...).'
+      );
       return;
     }
     setFormError('');
-    const href = url || '#';
-    insertSnippet(`\n\n[Baca Juga: ${title}](${href})\n\n`);
+    insertSnippet(`\n\n[Baca Juga: ${title}](${url})\n\n`);
     setRelatedTitle('');
     setRelatedUrl('');
     setInsertPopover('none');
@@ -899,7 +901,7 @@ export function ArticleEditorModal({
                         type="text"
                         value={relatedUrl}
                         onChange={(e) => setRelatedUrl(e.target.value)}
-                        placeholder="/?artikel=slug-berita atau https://…"
+                        placeholder="/?artikel=slug-berita atau https://bergulir.com/…"
                         className="flex-1 min-w-[160px] px-2.5 py-1.5 text-xs rounded border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#0B0D12]"
                       />
                       <button

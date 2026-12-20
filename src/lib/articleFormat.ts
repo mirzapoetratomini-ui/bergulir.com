@@ -1,6 +1,27 @@
 const SAFE_LINK_PROTOCOLS = new Set(['http:', 'https:']);
 const SAFE_DATA_IMAGE_RE = /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i;
 
+export function isInternalBergulirUrl(rawUrl = ''): boolean {
+  const value = rawUrl.trim();
+  if (!value) return false;
+  if (value.startsWith('/') && !value.startsWith('//')) return true;
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const parsed = new URL(value);
+      const host = parsed.hostname.toLowerCase();
+      if (host === 'bergulir.com' || host === 'www.bergulir.com' || host.endsWith('.bergulir.com')) {
+        return true;
+      }
+      if (typeof window !== 'undefined' && host === window.location.hostname.toLowerCase()) {
+        return true;
+      }
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
 export function decodeHtmlEntities(str = ''): string {
   return String(str)
     .replace(/&#(\d+);/g, (_m, dec) => {
@@ -305,15 +326,18 @@ export function simpleTextToCleanHtml(raw = ''): string {
       continue;
     }
 
-    // Baca Juga box: [Baca Juga: Title](url)
+    // Baca Juga box: [Baca Juga: Title](url) — strictly internal Bergulir.com links only
     const relatedMatch = line.match(/^\[Baca\s+Juga:\s*([^\]]+)\]\(([^)\s]+)\)$/i);
     if (relatedMatch) {
       flushAll();
       const title = escapeHtml(relatedMatch[1].trim());
-      const href = sanitizeSafeUrl(relatedMatch[2].trim()) || '#';
-      blocks.push(
-        `<blockquote class="baca-juga"><p><strong>Baca Juga:</strong> <a href="${escapeHtml(href)}">${title}</a></p></blockquote>`
-      );
+      const rawHref = relatedMatch[2].trim();
+      const safeHref = sanitizeSafeUrl(rawHref);
+      if (safeHref && isInternalBergulirUrl(safeHref)) {
+        blocks.push(
+          `<blockquote class="baca-juga"><p><strong>Baca Juga:</strong> <a href="${escapeHtml(safeHref)}">${title}</a></p></blockquote>`
+        );
+      }
       continue;
     }
 

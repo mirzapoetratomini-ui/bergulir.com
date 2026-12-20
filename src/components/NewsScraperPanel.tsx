@@ -36,10 +36,13 @@ interface NewsScraperPanelProps {
 
 const TOPIC_ORDER: Array<ScraperPreset['topicGroup']> = [
   'Nasional',
-  'Dunia',
-  'Teknologi',
+  'Olahraga',
+  'Otomotif',
+  'Pendidikan',
   'Politik & Hukum',
   'Ekonomi',
+  'Teknologi',
+  'Dunia',
 ];
 
 export function NewsScraperPanel({

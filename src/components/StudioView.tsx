@@ -53,6 +53,7 @@ import type {
   NewsletterSubscriber,
   Poll,
   ReaderComment,
+  ReaderWork,
   ShareSettings,
   SiteMeta,
   SyncReport,
@@ -144,6 +145,7 @@ export function StudioView({
   const [subscribers, setSubscribers] = useState<NewsletterSubscriber[]>([]);
   const [subscriberQ, setSubscriberQ] = useState('');
   const [tips, setTips] = useState<EditorialTip[]>([]);
+  const [readerWorks, setReaderWorks] = useState<ReaderWork[]>([]);
   const [ads, setAds] = useState<AdSlot[]>(initialAds);
   const [adInquiries, setAdInquiries] = useState<AdInquiry[]>([]);
   const [polls, setPolls] = useState<Poll[]>(initialPolls);
@@ -185,7 +187,7 @@ export function StudioView({
     const canCommunity = ['super_admin', 'editor'].includes(currentUser.role);
     const canAds = ['super_admin', 'editor', 'ad_manager'].includes(currentUser.role);
 
-    const [an, postRes, boot, cmt, sub, tipList, inqList] = await Promise.all([
+    const [an, postRes, boot, cmt, sub, tipList, rwList, inqList] = await Promise.all([
       api.getAnalytics(),
       canEditPosts
         ? api.getPosts({ status: 'all', limit: 200, sort: 'newest' })
@@ -194,6 +196,7 @@ export function StudioView({
       canCommunity ? api.getAllComments() : Promise.resolve([]),
       canCommunity ? api.getSubscribers() : Promise.resolve([]),
       canCommunity ? api.getTips() : Promise.resolve([]),
+      canCommunity ? api.getAllReaderWorksAdmin() : Promise.resolve([]),
       canAds ? api.getAdInquiries() : Promise.resolve([]),
     ]);
     setAnalytics(an);
@@ -201,6 +204,7 @@ export function StudioView({
     setComments(cmt);
     setSubscribers(sub);
     setTips(tipList);
+    setReaderWorks(rwList);
     setAdInquiries(inqList);
     setAds(boot.ads || []);
     setCategories(boot.categories || []);
@@ -602,7 +606,7 @@ export function StudioView({
     { id: 'seo', label: 'SEO & Trafik', icon: Globe },
     { id: 'ads', label: 'Iklan & Pesanan', icon: Megaphone, badge: newInquiriesCount || undefined },
     { id: 'taxonomy', label: 'Rubrik & Poling', icon: FolderKanban },
-    { id: 'community', label: 'Komentar & Pesan', icon: MessageSquare, badge: comments.length + tips.length || undefined },
+    { id: 'community', label: 'Komentar & Pesan', icon: MessageSquare, badge: comments.length + tips.length + readerWorks.length || undefined },
     { id: 'monetization', label: 'Plus & Pelanggan', icon: Users, badge: subscribers.length || undefined },
     { id: 'migration', label: 'Migrasi WordPress', icon: RefreshCw },
     {
@@ -1593,6 +1597,99 @@ export function StudioView({
                           </div>
                           <p className="text-xs text-neutral-500">{tip.email}</p>
                           <p className="text-sm text-neutral-700 dark:text-neutral-300 pt-1">{tip.message}</p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                <div className="md:col-span-2 space-y-3 pt-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h3 className="text-base font-bold text-[#111318] dark:text-white">
+                      Moderasi Kolom Pembaca ({readerWorks.length})
+                    </h3>
+                    <span className="text-xs text-neutral-500 dark:text-neutral-400">
+                      Karya independen pembaca (puisi, cerpen, esai &amp; karya lain)
+                    </span>
+                  </div>
+                  {readerWorks.length === 0 ? (
+                    <p className="text-sm text-neutral-500 border border-neutral-200 dark:border-neutral-800 rounded-xl p-6 bg-white dark:bg-[#13161C]">
+                      Belum ada karya pembaca yang dikirimkan.
+                    </p>
+                  ) : (
+                    <div className="divide-y divide-neutral-200 dark:divide-neutral-800 border border-neutral-200 dark:border-neutral-800 rounded-xl bg-white dark:bg-[#13161C]">
+                      {readerWorks.map((rw) => (
+                        <div key={rw.id} className="p-4 sm:p-5 space-y-2.5">
+                          <div className="flex flex-wrap items-start justify-between gap-3">
+                            <div className="flex items-start gap-3 min-w-0">
+                              {rw.imageUrl && rw.imageUrl.startsWith('/api/uploads/reader-works/') && (
+                                <img
+                                  src={rw.imageUrl}
+                                  alt={rw.title}
+                                  className="w-16 h-12 rounded-lg object-cover border border-neutral-200 dark:border-neutral-700 shrink-0"
+                                />
+                              )}
+                              <div className="min-w-0 space-y-1">
+                                <div className="flex flex-wrap items-center gap-2">
+                                  <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-sky-50 text-sky-700 dark:bg-sky-950/60 dark:text-sky-300">
+                                    {rw.category}
+                                  </span>
+                                  <span
+                                    className={`px-2 py-0.5 text-[11px] font-semibold rounded-full ${
+                                      rw.status === 'published'
+                                        ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300'
+                                        : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                                    }`}
+                                  >
+                                    {rw.status === 'published' ? 'Tayang' : 'Disembunyikan'}
+                                  </span>
+                                  <span className="text-xs text-neutral-500">
+                                    {formatIndonesianDate(rw.createdAt)}
+                                  </span>
+                                </div>
+                                <p className="text-sm font-bold text-[#111318] dark:text-white">{rw.title}</p>
+                                <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                                  Penulis: <strong className="text-neutral-700 dark:text-neutral-200">{rw.authorName}</strong>
+                                  {rw.authorCity ? ` · ${rw.authorCity}` : ''}
+                                  {rw.authorEmail ? ` · ${rw.authorEmail}` : ''}
+                                  {rw.responsibilityAccepted ? ' · Pernyataan tanggung jawab disetujui' : ''}
+                                </p>
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await api.updateReaderWorkStatus(rw.id, rw.status === 'published' ? 'pending' : 'published');
+                                  onDataChanged();
+                                  await loadAll();
+                                }}
+                                className="px-3 py-1.5 text-xs font-medium rounded-md border border-neutral-300 dark:border-neutral-700 hover:border-[#0284C7] cursor-pointer"
+                              >
+                                {rw.status === 'published' ? 'Sembunyikan' : 'Tayangkan'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={async () => {
+                                  await api.deleteReaderWork(rw.id);
+                                  onDataChanged();
+                                  await loadAll();
+                                }}
+                                className="p-1.5 text-rose-600 rounded hover:bg-rose-50 dark:hover:bg-rose-950/40 cursor-pointer"
+                                aria-label="Hapus karya pembaca"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </div>
+                          <details className="text-xs text-neutral-600 dark:text-neutral-300">
+                            <summary className="cursor-pointer font-semibold text-[#0284C7] dark:text-sky-400 hover:underline">
+                              Lihat isi naskah ({rw.views} dibaca · {rw.likes} apresiasi)
+                            </summary>
+                            <div className="mt-2 p-3 rounded-lg bg-neutral-50 dark:bg-[#0E1015] border border-neutral-200 dark:border-neutral-800 whitespace-pre-wrap leading-relaxed max-h-64 overflow-y-auto">
+                              {rw.content}
+                            </div>
+                          </details>
                         </div>
                       ))}
                     </div>

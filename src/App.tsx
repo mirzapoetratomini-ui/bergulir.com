@@ -8,6 +8,7 @@ import {
   Check,
   Crown,
   Headphones,
+  MapPin,
   Moon,
   Search,
   Send,
@@ -45,6 +46,9 @@ import { CommunityGrowthBanner, MobileSwipeStories } from './components/VisitorG
 import { AdPlacement } from './components/AdPlacement';
 import { AdminAuthGate } from './components/AdminAuthGate';
 import { NationalMediaSection } from './components/NationalMediaSection';
+import { ReaderColumnPage } from './components/ReaderColumnPage';
+import { ReaderColumnSection } from './components/ReaderColumnSection';
+import { SULTENG_REGIONS, SULTENG_REGION_SLUGS } from './lib/sultengRegions';
 
 const BOOKMARKS_KEY = 'bergulir_bookmarks_v1';
 const HISTORY_KEY = 'bergulir_history_v1';
@@ -113,6 +117,8 @@ export default function App() {
   const [authChecking, setAuthChecking] = useState(false);
   const [authNeedsSetup, setAuthNeedsSetup] = useState(false);
   const [viewingCurated, setViewingCurated] = useState(false);
+  const [activeReaderWorkSlug, setActiveReaderWorkSlug] = useState<string>('');
+  const [openReaderSubmit, setOpenReaderSubmit] = useState<boolean>(false);
 
   useEffect(() => {
     setUnauthorizedHandler(() => {
@@ -159,6 +165,7 @@ export default function App() {
     const hal = params.get('halaman');
     const kat = params.get('kategori');
     const vw = params.get('view') as AppView | null;
+    const karya = params.get('karya');
 
     if (art) {
       setActiveSlug(art);
@@ -166,10 +173,13 @@ export default function App() {
     } else if (hal) {
       setActivePageSlug(hal);
       setView('page');
+    } else if (vw === 'pembaca' || karya) {
+      if (karya) setActiveReaderWorkSlug(karya);
+      setView('pembaca');
     } else if (kat) {
       setIndexCategory(kat);
       setView('index');
-    } else if (vw && ['home', 'index', 'saved', 'iklan', 'redaksi', 'studio'].includes(vw)) {
+    } else if (vw && ['home', 'index', 'saved', 'pembaca', 'iklan', 'redaksi', 'studio'].includes(vw)) {
       setView(vw);
     }
   }, []);
@@ -291,6 +301,11 @@ export default function App() {
         url.searchParams.set('kategori', params.kategori);
       } else {
         url.searchParams.set('view', 'index');
+      }
+    } else if (nextView === 'pembaca') {
+      url.searchParams.set('view', 'pembaca');
+      if (params?.karya) {
+        url.searchParams.set('karya', params.karya);
       }
     } else if (nextView !== 'home') {
       url.searchParams.set('view', nextView);
@@ -446,12 +461,30 @@ export default function App() {
     return raw.filter((c) => c.slug !== 'uncategorized' && (c.count || 0) > 0);
   }, [bootstrap]);
 
+  const sultengRegionCategories = useMemo(() => {
+    const bySlug = new Map((bootstrap?.categories || []).map((c) => [c.slug, c]));
+    return SULTENG_REGIONS.map((region) => {
+      const matched = bySlug.get(region.slug);
+      return {
+        id: matched?.id ?? region.slug,
+        name: region.name,
+        slug: region.slug,
+        count: matched?.count || 0,
+      };
+    });
+  }, [bootstrap]);
+
+  const nonRegionCategories = useMemo(
+    () => (bootstrap?.categories || []).filter((c) => c.slug !== 'uncategorized' && !SULTENG_REGION_SLUGS.has(c.slug)),
+    [bootstrap]
+  );
+
   const paywallEnabled = bootstrap?.meta?.paywallEnabled !== false;
 
   return (
     <div
       className={`min-h-screen flex flex-col bg-white dark:bg-[#0E1015] text-[#111318] dark:text-[#F4F5F7] transition-colors ${
-        view === 'studio' ? '' : 'pb-24 md:pb-0'
+        view === 'studio' ? '' : 'pb-28 md:pb-0'
       }`}
     >
       {view !== 'studio' && (
@@ -467,7 +500,7 @@ export default function App() {
       {view !== 'studio' && (
         <div className="border-b border-neutral-200/80 dark:border-neutral-800/80 bg-white dark:bg-[#0E1015] no-print">
           <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 h-11 md:h-10 flex items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-2 md:gap-5 overflow-x-auto min-w-0 py-1 no-scrollbar">
+            <div className="flex items-center gap-4 md:gap-5 overflow-x-auto min-w-0 py-1 no-scrollbar">
               <span className="hidden lg:inline text-neutral-500 dark:text-neutral-400 whitespace-nowrap shrink-0">
                 {formatTodayIndonesian()}
               </span>
@@ -477,11 +510,25 @@ export default function App() {
                   key={cat.id}
                   type="button"
                   onClick={() => navigate('index', { category: cat.slug })}
-                  className="px-2.5 py-1 md:p-0 rounded-full md:rounded-none bg-neutral-100/90 dark:bg-neutral-800/80 md:bg-transparent md:dark:bg-transparent font-medium text-neutral-700 dark:text-neutral-200 hover:text-[#0284C7] dark:hover:text-sky-400 hover:bg-sky-50 dark:hover:bg-sky-950/40 md:hover:bg-transparent transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="py-1 md:p-0 font-semibold md:font-medium text-neutral-700 dark:text-neutral-200 hover:text-[#0284C7] dark:hover:text-sky-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   {cat.name}
                 </button>
               ))}
+              <button
+                type="button"
+                onClick={() => {
+                  if (view === 'home') {
+                    document.getElementById('wilayah-sulteng')?.scrollIntoView({ behavior: 'smooth' });
+                  } else {
+                    navigate('index', { category: 'sulteng-raya' });
+                  }
+                }}
+                className="inline-flex items-center gap-1 py-1 md:p-0 font-semibold text-[#0284C7] dark:text-sky-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <MapPin className="w-3 h-3" />
+                <span>Kab/Kota Sulteng</span>
+              </button>
             </div>
 
             <div className="flex items-center gap-3 shrink-0 pl-1">
@@ -566,11 +613,11 @@ export default function App() {
               />
             </div>
 
-            <section aria-label="Berita Utama" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 pb-10">
+            <section aria-label="Berita Utama" className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 pt-4 sm:pt-8 pb-8 sm:pb-10">
               {!leadArticle ? (
                 <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 animate-pulse">
                   <div className="lg:col-span-7 space-y-4">
-                    <div className="aspect-[16/9] bg-neutral-200 dark:bg-neutral-800 rounded-lg" />
+                    <div className="aspect-[16/9] bg-neutral-200 dark:bg-neutral-800 rounded-2xl" />
                     <div className="h-8 w-full bg-neutral-200 dark:bg-neutral-800 rounded" />
                     <div className="h-5 w-3/4 bg-neutral-200 dark:bg-neutral-800 rounded" />
                   </div>
@@ -581,8 +628,82 @@ export default function App() {
                   </div>
                 </div>
               ) : (
-                <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
-                  <article className="lg:col-span-7 group">
+                <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 lg:gap-10 items-start">
+                  {/* Mobile Magazine Cover Hero */}
+                  <article className="md:hidden space-y-3">
+                    <button
+                      type="button"
+                      onClick={() => openArticle(leadArticle.slug, leadArticle)}
+                      className="relative block w-full text-left rounded-2xl overflow-hidden bg-neutral-900 shadow-md active:scale-[0.99] transition-transform cursor-pointer aspect-[4/4.2]"
+                    >
+                      <div className="absolute inset-0">
+                        <EditorialImage
+                          src={leadArticle.featuredImage}
+                          alt={leadArticle.title}
+                          category={leadArticle.category}
+                          priority
+                          showFrame={false}
+                          className="w-full h-full"
+                          imgClassName="w-full h-full object-cover"
+                        >
+                          <span className="sr-only">{leadArticle.title}</span>
+                        </EditorialImage>
+                      </div>
+                      <div className="absolute inset-0 bg-gradient-to-t from-black/90 via-black/45 to-black/10 pointer-events-none" />
+                      <div className="absolute inset-x-0 bottom-0 p-4 sm:p-5 space-y-2">
+                        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-semibold text-sky-300">
+                          <span>{leadArticle.category}</span>
+                          <span className="text-white/50 font-normal" aria-hidden="true">·</span>
+                          <time className="text-white/85 font-normal" dateTime={leadArticle.date}>
+                            {formatRelativeTime(leadArticle.date)}
+                          </time>
+                          <span className="text-white/50 font-normal" aria-hidden="true">·</span>
+                          <span className="text-white/85 font-normal tabular-nums">
+                            {leadArticle.readTimeMinutes} mnt
+                          </span>
+                        </div>
+                        <h1 className="font-serif text-[23px] font-bold leading-[1.2] text-white line-clamp-3">
+                          {leadArticle.title}
+                        </h1>
+                        <p className="text-[12.5px] text-white/80 line-clamp-2 leading-relaxed">
+                          {leadArticle.excerpt}
+                        </p>
+                      </div>
+                    </button>
+
+                    <div className="flex items-center justify-between gap-2 px-1 text-xs text-neutral-600 dark:text-neutral-400">
+                      <span className="truncate">
+                        <strong className="text-neutral-900 dark:text-neutral-200">{leadArticle.author}</strong>
+                        <span className="mx-1.5" aria-hidden="true">·</span>
+                        <span className="tabular-nums">{formatNumber(leadArticle.views)} dibaca</span>
+                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => openArticle(leadArticle.slug, leadArticle)}
+                          className="min-h-[38px] inline-flex items-center gap-1.5 px-3 rounded-full bg-neutral-100 dark:bg-[#171A21] font-semibold text-neutral-800 dark:text-neutral-200 active:scale-95 transition-transform cursor-pointer"
+                        >
+                          <Headphones className="w-3.5 h-3.5 text-[#0284C7]" />
+                          <span>Dengar</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => toggleBookmark(leadArticle)}
+                          className="min-h-[38px] w-10 inline-flex items-center justify-center rounded-full bg-neutral-100 dark:bg-[#171A21] text-neutral-800 dark:text-neutral-200 active:scale-95 transition-transform cursor-pointer"
+                          aria-label={isBookmarked(leadArticle.id) ? 'Hapus simpanan' : 'Simpan berita'}
+                        >
+                          {isBookmarked(leadArticle.id) ? (
+                            <BookmarkCheck className="w-4 h-4 text-[#0284C7]" />
+                          ) : (
+                            <Bookmark className="w-4 h-4" />
+                          )}
+                        </button>
+                      </div>
+                    </div>
+                  </article>
+
+                  {/* Desktop Lead Article */}
+                  <article className="hidden md:block lg:col-span-7 group">
                     <button
                       type="button"
                       onClick={() => openArticle(leadArticle.slug, leadArticle)}
@@ -792,7 +913,30 @@ export default function App() {
                     </button>
                   </div>
 
-                  <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-6 lg:gap-7">
+                  <div className="sm:hidden divide-y divide-neutral-200 dark:divide-neutral-800">
+                    {popularPosts.slice(0, 4).map((item, idx) => (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => openArticle(item.slug, item)}
+                        className="w-full py-3.5 first:pt-1 text-left flex items-start gap-3.5 active:opacity-75 transition-opacity cursor-pointer"
+                      >
+                        <span className="font-mono text-2xl font-bold text-[#0284C7] dark:text-sky-400 tabular-nums leading-none w-8 shrink-0 pt-0.5">
+                          {String(idx + 1).padStart(2, '0')}
+                        </span>
+                        <div className="min-w-0 space-y-1">
+                          <h3 className="text-[14.5px] font-bold leading-snug text-[#111318] dark:text-white line-clamp-2">
+                            {item.title}
+                          </h3>
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 tabular-nums">
+                            {item.category} · {formatNumber(item.views)} dibaca
+                          </p>
+                        </div>
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="hidden sm:grid sm:grid-cols-2 lg:grid-cols-4 gap-6 lg:gap-7">
                     {popularPosts.slice(0, 4).map((item, idx) => (
                       <button
                         key={item.id}
@@ -838,6 +982,39 @@ export default function App() {
                         Indeks Sulteng Raya
                         <ArrowRight className="w-3.5 h-3.5" />
                       </button>
+                    </div>
+
+                    {/* All 13 Sulawesi Tengah Regencies & City */}
+                    <div
+                      id="wilayah-sulteng"
+                      className="scroll-mt-24 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#181C24] p-4 sm:p-5 space-y-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-xs font-bold text-[#111318] dark:text-white">
+                          <MapPin className="w-3.5 h-3.5 text-[#0284C7] dark:text-sky-400" />
+                          <span>Kanal Kabupaten &amp; Kota Sulawesi Tengah</span>
+                        </span>
+                        <span className="text-[11px] font-mono text-neutral-500 dark:text-neutral-400 tabular-nums">
+                          12 Kabupaten · 1 Kota
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 overflow-x-auto pb-1 sm:flex-wrap sm:overflow-visible no-scrollbar">
+                        {sultengRegionCategories.map((region) => (
+                          <button
+                            key={region.slug}
+                            type="button"
+                            onClick={() => navigate('index', { category: region.slug })}
+                            className="min-h-[36px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700/90 bg-[#F6F7F9] dark:bg-[#12151B] hover:border-[#0284C7] hover:text-[#0284C7] dark:hover:border-sky-400 dark:hover:text-sky-300 text-xs font-semibold text-neutral-800 dark:text-neutral-200 transition-colors cursor-pointer whitespace-nowrap shrink-0"
+                          >
+                            <span>{region.name}</span>
+                            {region.count > 0 && (
+                              <span className="font-mono text-[10px] font-bold text-[#0284C7] dark:text-sky-400 tabular-nums">
+                                {region.count}
+                              </span>
+                            )}
+                          </button>
+                        ))}
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 lg:grid-cols-2 gap-10 lg:gap-12">
@@ -930,6 +1107,16 @@ export default function App() {
               </div>
             </section>
 
+            <ReaderColumnSection
+              onOpenColumn={(opts) => {
+                setActiveReaderWorkSlug(opts?.workSlug || '');
+                setOpenReaderSubmit(Boolean(opts?.openSubmit));
+                setView('pembaca');
+                syncUrl('pembaca', opts?.workSlug ? { karya: opts.workSlug } : undefined);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+            />
+
             <NationalMediaSection
               onOpenArticle={openArticle}
               onOpenIndex={(categorySlug) => navigate('index', { category: categorySlug })}
@@ -948,8 +1135,8 @@ export default function App() {
             <div id="arus-berita" className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-12">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-12">
                 <section className="lg:col-span-8" aria-label="Arus Berita Terbaru">
-                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 dark:border-neutral-800 pb-3 mb-4">
-                    <div className="flex items-center gap-5 overflow-x-auto pb-1">
+                  <div className="flex flex-wrap items-center justify-between gap-4 border-b border-neutral-200 dark:border-neutral-800 pb-3 mb-2 sm:mb-4">
+                    <div className="flex items-center gap-5 overflow-x-auto pb-1 no-scrollbar">
                       <button
                         type="button"
                         onClick={() => setFeedCategory('semua')}
@@ -1007,12 +1194,12 @@ export default function App() {
                     {feedItems.map((item) => (
                       <article
                         key={item.id}
-                        className="py-6 grid grid-cols-1 sm:grid-cols-12 gap-5 items-start group"
+                        className="py-4 sm:py-6 flex flex-row-reverse sm:grid sm:grid-cols-12 gap-3.5 sm:gap-5 items-start group"
                       >
                         <button
                           type="button"
                           onClick={() => openArticle(item.slug, item)}
-                          className="sm:col-span-4 block text-left cursor-pointer rounded-lg overflow-hidden border border-neutral-200/70 dark:border-neutral-800"
+                          className="w-[112px] shrink-0 sm:w-auto sm:col-span-4 block text-left cursor-pointer rounded-xl sm:rounded-lg overflow-hidden border border-neutral-200/70 dark:border-neutral-800"
                         >
                           <EditorialImage
                             src={item.featuredImage}
@@ -1020,13 +1207,13 @@ export default function App() {
                             category={item.category}
                             showFrame={Boolean(item.imageFrame)}
                             frameSize="sm"
-                            className="aspect-[16/9] w-full"
+                            className="aspect-[4/3] sm:aspect-[16/9] w-full"
                             imgClassName="group-hover:scale-105"
                           />
                         </button>
 
-                        <div className="sm:col-span-8 flex flex-col">
-                          <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 mb-1.5">
+                        <div className="min-w-0 flex-1 sm:col-span-8 flex flex-col">
+                          <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 text-[11px] sm:text-xs text-neutral-500 dark:text-neutral-400 mb-1 sm:mb-1.5">
                             <span className="font-semibold text-[#0284C7] dark:text-sky-400">{item.category}</span>
                             {item.sourceName && (
                               <>
@@ -1034,10 +1221,12 @@ export default function App() {
                                 <span className="font-medium text-[#059669] dark:text-emerald-400">{item.sourceName}</span>
                               </>
                             )}
-                            <span aria-hidden="true">·</span>
-                            <span>{formatIndonesianDate(item.date)}</span>
-                            <span aria-hidden="true">·</span>
-                            <span className="tabular-nums">{item.readTimeMinutes} menit baca</span>
+                            <span className="hidden sm:inline" aria-hidden="true">·</span>
+                            <span className="hidden sm:inline">{formatIndonesianDate(item.date)}</span>
+                            <span className="sm:hidden" aria-hidden="true">·</span>
+                            <span className="sm:hidden">{formatRelativeTime(item.date)}</span>
+                            <span className="hidden sm:inline" aria-hidden="true">·</span>
+                            <span className="hidden sm:inline tabular-nums">{item.readTimeMinutes} menit baca</span>
                             {item.isPremium && (
                               <>
                                 <span aria-hidden="true">·</span>
@@ -1046,7 +1235,7 @@ export default function App() {
                             )}
                           </div>
 
-                          <h3 className="text-lg sm:text-[19px] font-bold leading-snug tracking-[-0.015em] text-[#111318] dark:text-white group-hover:text-[#0284C7] dark:group-hover:text-sky-400 transition-colors mb-2">
+                          <h3 className="text-[15px] sm:text-[19px] font-bold leading-snug tracking-[-0.015em] text-[#111318] dark:text-white group-hover:text-[#0284C7] dark:group-hover:text-sky-400 transition-colors mb-1.5 sm:mb-2 line-clamp-3 sm:line-clamp-none">
                             <button
                               type="button"
                               onClick={() => openArticle(item.slug, item)}
@@ -1056,16 +1245,16 @@ export default function App() {
                             </button>
                           </h3>
 
-                          <p className="text-sm text-neutral-600 dark:text-neutral-400 line-clamp-2 leading-relaxed mb-3">
+                          <p className="hidden sm:block text-sm text-neutral-600 dark:text-neutral-400 line-clamp-2 leading-relaxed mb-3">
                             {item.excerpt}
                           </p>
 
-                          <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-neutral-400">
+                          <div className="flex items-center justify-between text-[11px] sm:text-xs text-neutral-500 dark:text-neutral-400">
                             <span className="tabular-nums">{formatNumber(item.views)} dibaca</span>
                             <button
                               type="button"
                               onClick={() => toggleBookmark(item)}
-                              className="inline-flex items-center gap-1 hover:text-[#0284C7] dark:hover:text-sky-400 cursor-pointer"
+                              className="min-h-[32px] inline-flex items-center gap-1 hover:text-[#0284C7] dark:hover:text-sky-400 cursor-pointer"
                             >
                               {isBookmarked(item.id) ? (
                                 <>
@@ -1263,11 +1452,20 @@ export default function App() {
                 className="md:col-span-2 px-3 py-2.5 text-sm rounded-md border border-neutral-300 dark:border-neutral-700 bg-white dark:bg-[#171A21] text-neutral-900 dark:text-white"
               >
                 <option value="semua">Semua Rubrik</option>
-                {(bootstrap?.categories || []).map((c) => (
-                  <option key={c.id} value={c.slug}>
-                    {c.name} ({c.count || 0})
-                  </option>
-                ))}
+                <optgroup label="Wilayah Sulawesi Tengah (13 Kab/Kota)">
+                  {sultengRegionCategories.map((c) => (
+                    <option key={c.slug} value={c.slug}>
+                      {c.name} ({c.count})
+                    </option>
+                  ))}
+                </optgroup>
+                <optgroup label="Rubrik Lainnya">
+                  {nonRegionCategories.map((c) => (
+                    <option key={c.id} value={c.slug}>
+                      {c.name} ({c.count || 0})
+                    </option>
+                  ))}
+                </optgroup>
               </select>
 
               <input
@@ -1655,6 +1853,23 @@ export default function App() {
               </button>
             </form>
           </div>
+        )}
+
+        {view === 'pembaca' && (
+          <ReaderColumnPage
+            initialWorkSlug={activeReaderWorkSlug || undefined}
+            openSubmitOnMount={openReaderSubmit}
+            onWorkUrlChange={(slug) => {
+              setActiveReaderWorkSlug(slug || '');
+              setOpenReaderSubmit(false);
+              syncUrl('pembaca', slug ? { karya: slug } : undefined);
+            }}
+            onBackHome={() => {
+              setActiveReaderWorkSlug('');
+              setOpenReaderSubmit(false);
+              navigate('home');
+            }}
+          />
         )}
 
         {view === 'iklan' && bootstrap && (

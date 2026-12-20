@@ -147,6 +147,41 @@ export interface EditorialTip {
   createdAt: string;
 }
 
+export type ReaderWorkCategory =
+  | 'Puisi'
+  | 'Cerpen'
+  | 'Esai & Opini'
+  | 'Catatan Perjalanan'
+  | 'Karya Lain';
+
+export interface ReaderWork {
+  id: string;
+  slug: string;
+  title: string;
+  category: ReaderWorkCategory;
+  authorName: string;
+  authorCity?: string;
+  authorEmail?: string;
+  authorBio?: string;
+  content: string;
+  excerpt: string;
+  imageUrl?: string;
+  responsibilityAccepted: boolean;
+  status: 'published' | 'pending';
+  views: number;
+  likes: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface ReaderWorksResponse {
+  items: ReaderWork[];
+  total: number;
+  page: number;
+  limit: number;
+  totalPages: number;
+}
+
 export interface ShareSettings {
   headerText: string;
   template: string;
@@ -193,6 +228,7 @@ export interface BootstrapData {
     totalSubscribers: number;
     totalWords: number;
     totalAdInquiries?: number;
+    totalReaderWorks?: number;
   };
 }
 
@@ -325,7 +361,7 @@ export interface ScraperPreset {
   name: string;
   sourceName: string;
   topic: string;
-  topicGroup: 'Nasional' | 'Dunia' | 'Teknologi' | 'Politik & Hukum' | 'Ekonomi';
+  topicGroup: 'Nasional' | 'Dunia' | 'Teknologi' | 'Politik & Hukum' | 'Ekonomi' | 'Olahraga' | 'Otomotif' | 'Pendidikan';
   defaultCategorySlug: string;
   url: string;
 }
@@ -403,6 +439,7 @@ export type AppView =
   | 'index'
   | 'saved'
   | 'page'
+  | 'pembaca'
   | 'iklan'
   | 'redaksi'
   | 'studio';

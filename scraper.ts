@@ -7,7 +7,7 @@ export interface ScraperPreset {
   name: string;
   sourceName: string;
   topic: string;
-  topicGroup: 'Nasional' | 'Dunia' | 'Teknologi' | 'Politik & Hukum' | 'Ekonomi';
+  topicGroup: 'Nasional' | 'Dunia' | 'Teknologi' | 'Politik & Hukum' | 'Ekonomi' | 'Olahraga' | 'Otomotif' | 'Pendidikan';
   defaultCategorySlug: string;
   url: string;
 }
@@ -205,7 +205,7 @@ export const SCRAPER_PRESETS: ScraperPreset[] = [
     sourceName: 'ANTARA News',
     topic: 'Politik',
     topicGroup: 'Politik & Hukum',
-    defaultCategorySlug: 'pemerintahan',
+    defaultCategorySlug: 'politik',
     url: 'https://www.antaranews.com/rss/politik.xml',
   },
   {
@@ -216,6 +216,15 @@ export const SCRAPER_PRESETS: ScraperPreset[] = [
     topicGroup: 'Politik & Hukum',
     defaultCategorySlug: 'hukum-kriminal',
     url: 'https://www.antaranews.com/rss/hukum.xml',
+  },
+  {
+    id: 'antara-metro',
+    name: 'ANTARA — Megapolitan / Metro',
+    sourceName: 'ANTARA News',
+    topic: 'Megapolitan',
+    topicGroup: 'Nasional',
+    defaultCategorySlug: 'megapolitan',
+    url: 'https://www.antaranews.com/rss/metro.xml',
   },
   {
     id: 'antara-ekonomi',
@@ -235,6 +244,69 @@ export const SCRAPER_PRESETS: ScraperPreset[] = [
     defaultCategorySlug: 'ekonomi-wisata',
     url: 'https://www.cnnindonesia.com/ekonomi/rss',
   },
+  {
+    id: 'antara-olahraga',
+    name: 'ANTARA — Olahraga',
+    sourceName: 'ANTARA News',
+    topic: 'Olahraga',
+    topicGroup: 'Olahraga',
+    defaultCategorySlug: 'olahraga',
+    url: 'https://www.antaranews.com/rss/olahraga.xml',
+  },
+  {
+    id: 'cnn-olahraga',
+    name: 'CNN Indonesia — Olahraga',
+    sourceName: 'CNN Indonesia',
+    topic: 'Olahraga',
+    topicGroup: 'Olahraga',
+    defaultCategorySlug: 'olahraga',
+    url: 'https://www.cnnindonesia.com/olahraga/rss',
+  },
+  {
+    id: 'republika-olahraga',
+    name: 'Republika — Sepak Bola',
+    sourceName: 'Republika',
+    topic: 'Olahraga',
+    topicGroup: 'Olahraga',
+    defaultCategorySlug: 'olahraga',
+    url: 'https://www.republika.co.id/rss/sepakbola',
+  },
+  {
+    id: 'antara-otomotif',
+    name: 'ANTARA — Otomotif',
+    sourceName: 'ANTARA News',
+    topic: 'Otomotif',
+    topicGroup: 'Otomotif',
+    defaultCategorySlug: 'otomotif',
+    url: 'https://www.antaranews.com/rss/otomotif.xml',
+  },
+  {
+    id: 'republika-otomotif',
+    name: 'Republika — Otomotif',
+    sourceName: 'Republika',
+    topic: 'Otomotif',
+    topicGroup: 'Otomotif',
+    defaultCategorySlug: 'otomotif',
+    url: 'https://www.republika.co.id/rss/otomotif',
+  },
+  {
+    id: 'republika-pendidikan',
+    name: 'Republika — Pendidikan',
+    sourceName: 'Republika',
+    topic: 'Pendidikan',
+    topicGroup: 'Pendidikan',
+    defaultCategorySlug: 'pendidikan',
+    url: 'https://www.republika.co.id/rss/pendidikan',
+  },
+  {
+    id: 'antara-humaniora',
+    name: 'ANTARA — Humaniora & Pendidikan',
+    sourceName: 'ANTARA News',
+    topic: 'Pendidikan',
+    topicGroup: 'Pendidikan',
+    defaultCategorySlug: 'pendidikan',
+    url: 'https://www.antaranews.com/rss/humaniora.xml',
+  },
 ];
 
 export const DEFAULT_AUTO_SCRAPER_PRESET_IDS: string[] = [
@@ -242,11 +314,166 @@ export const DEFAULT_AUTO_SCRAPER_PRESET_IDS: string[] = [
   'antara-dunia',
   'republika-internasional',
   'antara-tekno',
-  'republika-tekno',
+  'cnbc-tech',
   'antara-politik',
   'antara-hukum',
-  'cnbc-tech',
+  'antara-ekonomi',
+  'antara-olahraga',
+  'antara-otomotif',
+  'republika-pendidikan',
+  'antara-metro',
 ];
+
+export interface CategoryClassification {
+  primarySlug: string;
+  extraSlugs: string[];
+}
+
+const CATEGORY_RULES: Array<{ slug: string; urlRe?: RegExp; titleRe: RegExp; bodyRe: RegExp; extraSlugs?: string[] }> = [
+  {
+    slug: 'olahraga',
+    urlRe: /\/(?:olahraga|sport|sports|sepak-?bola|bola|motogp|moto-?gp|badminton|bulutangkis|basket|f1)\//i,
+    titleRe: /\b(?:olahraga|sepak\s*bola|liga\s+(?:inggris|italia|spanyol|jerman|champions|indonesia|1)|bundesliga|premier\s+league|serie\s+a|la\s+liga|timnas|fifa|pssi|gol\b|dua\s+gol|hat-?trick|libas|tekuk|menang\s+\d+-\d+|klasemen|striker|kiper|pelatih|stadion|piala\s+(?:dunia|asia|eropa|aff)|badminton|bulu\s*tangkis|bwf|motogp|moto2|formula\s*1|f1|basket|nba|ibl|voli|tenis|tinju|atlet|medali|pon\b|sea\s+games|olimpiade|juara|leverkusen|dortmund|leipzig|madrid|barcelona|sociedad|arsenal|liverpool|chelsea|juventus|milan|inter|persib|persija|persebaya|arema)\b/i,
+    bodyRe: /\b(?:pertandingan|babak\s+pertama|babak\s+kedua|gol\b|klasemen|stadion|pelatih|penalti|turnamen|atlet|kompetisi|timnas)\b/i,
+  },
+  {
+    slug: 'otomotif',
+    urlRe: /\/(?:otomotif|auto|mobil|motor)\//i,
+    titleRe: /\b(?:otomotif|mobil\b|motor\b|sepeda\s+motor|skutik|suv\b|mpv\b|ev\b|mobil\s+listrik|motor\s+listrik|baterai\s+ev|honda|toyota|yamaha|suzuki|mitsubishi|hyundai|wuling|byd|mazda|daihatsu|kawasaki|vespa|chery|vinfast|stnk|bpkb|giias|iims|ban\s+mobil|mesin\s+turbo|oli\s+mesin|bengkel)\b/i,
+    bodyRe: /\b(?:otomotif|kendaraan\s+bermotor|mobil\s+listrik|pengemudi|spesifikasi\s+mesin|transmisi|suspensi|interior\s+mobil|dealer)\b/i,
+  },
+  {
+    slug: 'pendidikan',
+    urlRe: /\/(?:pendidikan|edukasi|kampus|sekolah|akademik)\//i,
+    titleRe: /\b(?:pendidikan|sekolah|siswa|siswi|pelajar|guru\b|dosen|mahasiswa|mahasiswi|kampus|universitas|rektor|beasiswa|kurikulum|kemendikdasmen|kemendikti|snbt|snbp|utbk|osn|pesantren|madrasah|paud|sdn\b|smpn\b|sman\b|smkn\b|kuliah|wisuda|literasi|uji\s+kompetensi|ujian\s+nasional|ppdb|spmb)\b/i,
+    bodyRe: /\b(?:pendidikan|peserta\s+didik|tenaga\s+pendidik|kurikulum|pembelajaran|perguruan\s+tinggi|akademik|beasiswa|sekolah\s+dasar|sekolah\s+menengah)\b/i,
+  },
+  {
+    slug: 'hukum-kriminal',
+    urlRe: /\/(?:hukum|kriminal|crime|peradilan|pengadilan)\//i,
+    titleRe: /\b(?:hukum|kriminal|polisi|polri|polres|polda|kejaksaan|jaksa|pengadilan|hakim|vonis|tersangka|terdakwa|korupsi|kpk|suap|gratifikasi|penjara|bui|pidana|perdata|ajb\b|shgb\b|shm\b|sertifikat\s+(?:tanah|rumah)|sengketa|penipuan|pencurian|perampokan|pembunuhan|penganiayaan|narkoba|sabu|begal|tawuran|pencabulan|kekerasan|penangkapan|razia|buron|tilang|undang-?undang|ku\s*hp|kuhap|gugatan|mk\b|ma\b)\b/i,
+    bodyRe: /\b(?:penyidik|barang\s+bukti|pasal\s+\d+|ku\s*hp|kejaksaan|pengadilan\s+negeri|pidana|tersangka|tahanan|laporan\s+polisi|sertifikat\s+hak\s+milik)\b/i,
+  },
+  {
+    slug: 'politik',
+    urlRe: /\/(?:politik|pemilu|pilkada|pemilu-2024)\//i,
+    titleRe: /\b(?:politik|pemilu|pilkada|pilpres|pileg|dpr\b|dprd|dpd\b|mpr\b|partai|parpol|koalisi|oposisi|kpu\b|bawaslu|caleg|capres|cawapres|presiden|wapres|menteri|kabinet|reshuffle|parlemen|fraksi|kampanye)\b/i,
+    bodyRe: /\b(?:partai\s+politik|koalisi|pemilihan\s+umum|legislatif|parlemen|konstitusi|dpr\s+ri|kpu|bawaslu)\b/i,
+    extraSlugs: ['pemerintahan'],
+  },
+  {
+    slug: 'pemerintahan',
+    urlRe: /\/(?:pemerintahan|birokrasi|aparatur|cpns)\//i,
+    titleRe: /\b(?:cpns|pppk|asn\b|pns\b|bkn\b|kemenpan|pemkab|pemkot|pemprov|birokrasi|gubernur|bupati|wali\s+kota|kementerian|ksp\b|skpd|instansi\s+pemerintah|apel\s+pagi|musrenbang)\b/i,
+    bodyRe: /\b(?:aparatur\s+sipil|rekrutmen\s+cpns|pemerintah\s+daerah|pelayanan\s+publik|kepala\s+daerah|sekretaris\s+daerah)\b/i,
+  },
+  {
+    slug: 'ekonomi-wisata',
+    urlRe: /\/(?:ekonomi|bisnis|finance|keuangan|market|moneter|pariwisata|wisata|travel|investasi)\//i,
+    titleRe: /\b(?:ekonomi|bisnis|ihsg|saham|bursa|inflasi|deflasi|rupiah|dolar|bank\b|perbankan|gubernur\s+bi|bank\s+indonesia|bi\s+rate|suku\s+bunga|ojk|pajak|apbn|apbd|investasi|umkm|ekspor|impor|komoditas|tambang|nikel|kelapa\s+sawit|harga\s+beras|harga\s+emas|bbm|transaksi|kredit|wisata|pariwisata|destinasi|hotel|bandara|maskapai|kuliner|festival\s+wisata|lhkpn|harta\s+rp)\b/i,
+    bodyRe: /\b(?:pertumbuhan\s+ekonomi|pasar\s+modal|suku\s+bunga|inflasi|investor|perbankan|pendapatan|nilai\s+tukar|pariwisata|wisatawan|bank\s+indonesia)\b/i,
+  },
+  {
+    slug: 'teknologi',
+    urlRe: /\/(?:tekno|teknologi|trendtek|tech|gadget|digital|sains)\//i,
+    titleRe: /\b(?:teknologi|gadget|smartphone|ponsel|iphone|android|samsung|xiaomi|huawei|oppo|vivo|laptop|komputer|ai\b|kecerdasan\s+buatan|chatgpt|gemini|aplikasi|software|siber|cyber|hacker|peretas|data\s+pribadi|internet|jaringan\s+5g|smartwatch|watch\s+d\d+|chip|semikonduktor|startup|robot|satelit|gta\s+(?:v|vi)|gameplay|grafis|game\b|blokir|nomor\s+hp)\b/i,
+    bodyRe: /\b(?:teknologi|kecerdasan\s+buatan|spesifikasi|perangkat\s+lunak|sistem\s+operasi|fitur\s+unggulan|keamanan\s+siber|pengguna\s+internet|permainan\s+video)\b/i,
+  },
+  {
+    slug: 'megapolitan',
+    urlRe: /\/(?:megapolitan|jabodetabek|metro|jakarta)\//i,
+    titleRe: /\b(?:megapolitan|jabodetabek|jakarta|dki\s+jakarta|bodetabek|bogor|depok|tangerang|bekasi|mrt\b|lrt\b|transjakarta|krl\b|commuter\s+line|pemprov\s+dki)\b/i,
+    bodyRe: /\b(?:jabodetabek|pemprov\s+dki|dki\s+jakarta|transjakarta|commuter\s+line)\b/i,
+  },
+  {
+    slug: 'dunia',
+    urlRe: /\/(?:dunia|internasional|international|global|world)\//i,
+    titleRe: /\b(?:amerika\s+serikat|\bas\b|trump|biden|china|tiongkok|rusia|putin|ukraina|israel|tel\s+aviv|palestina|gaza|iran|arab\s+saudi|turki|jepang|korea\s+(?:utara|selatan)|eropa|prancis|inggris|jerman|india|malaysia|singapura|australia|pbb\b|nato|g7|g20|asean|nepal|liberia|netanyahu|thailand|pemimpin\s+dunia|pesawat\s+bawa\s+\d+\s+orang)\b/i,
+    bodyRe: /\b(?:internasional|diplomasi|gedung\s+putih|perserikatan\s+bangsa-bangsa|kementerian\s+luar\s+negeri|duta\s+besar|geopolitik|mancanegara)\b/i,
+  },
+];
+
+const CRIMINAL_SUB_RE = /\b(?:kriminal|polisi|polri|polres|polda|tersangka|pencurian|perampokan|pembunuhan|penganiayaan|narkoba|sabu|begal|tawuran|pencabulan|penipuan|penangkapan|razia|buron|kekerasan|korupsi)\b/i;
+const LAW_SUB_RE = /\b(?:hukum|pengadilan|hakim|jaksa|kejaksaan|vonis|gugatan|perdata|pidana|ajb\b|shgb\b|shm\b|sertifikat\s+(?:tanah|rumah)|sengketa|ku\s*hp|kuhap|undang-?undang|mk\b|ma\b|kpk)\b/i;
+
+export function classifyArticleCategory(input: {
+  title?: string;
+  excerpt?: string;
+  content?: string;
+  sourceUrl?: string;
+  defaultCategorySlug?: string;
+}): CategoryClassification {
+  const title = String(input.title || '');
+  const excerpt = String(input.excerpt || '');
+  const body = String(input.content || '').replace(/<[^>]*>/g, ' ').slice(0, 1800);
+  const url = String(input.sourceUrl || '');
+  const fallbackSlug = String(input.defaultCategorySlug || 'nasional').trim().toLowerCase() || 'nasional';
+
+  let bestSlug = fallbackSlug;
+  let bestScore = 0;
+  let bestExtras: string[] = [];
+
+  for (const rule of CATEGORY_RULES) {
+    let score = 0;
+    if (rule.urlRe && rule.urlRe.test(url)) score += 3;
+    const titleHits = (title.match(new RegExp(rule.titleRe.source, 'gi')) || []).length;
+    const excerptHits = (excerpt.match(new RegExp(rule.titleRe.source, 'gi')) || []).length;
+    const bodyHits = (body.match(new RegExp(rule.bodyRe.source, 'gi')) || []).length;
+
+    score += Math.min(titleHits, 3) * 4;
+    score += Math.min(excerptHits, 2) * 2;
+    score += Math.min(bodyHits, 3) * 1;
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestSlug = rule.slug;
+      bestExtras = rule.extraSlugs ? [...rule.extraSlugs] : [];
+    }
+  }
+
+  // Require clear signal before overriding a specific non-generic preset category
+  const isGenericFallback = fallbackSlug === 'nasional' || fallbackSlug === 'berita' || fallbackSlug === 'teknologi' || fallbackSlug === 'hukum-kriminal';
+  const threshold = isGenericFallback ? 3 : 5;
+  let primarySlug = bestScore >= threshold ? bestSlug : fallbackSlug;
+
+  const extraSet = new Set<string>(bestExtras);
+  const combined = `${title} ${excerpt}`;
+
+  // Keep CPNS / PPPK recruitment stories in Pemerintahan (add Hukum if Kejaksaan/Pengadilan)
+  if (/\b(?:cpns|pppk|bkn|kemenpan|seleksi\s+asn)\b/i.test(title)) {
+    primarySlug = 'pemerintahan';
+    extraSet.delete('pemerintahan');
+    if (/\b(?:kejaksaan|pengadilan|kemenkum|mahkamah)\b/i.test(title)) extraSet.add('hukum');
+  }
+
+  // Keep foreign election / US politics stories in Dunia with secondary Politik tag
+  const isForeignPolitics =
+    /\b(?:amerika|as\b|trump|biden|mamdani|putin|rusia|netanyahu|israel|tel\s+aviv|iran|china|tiongkok|jepang|eropa|prancis|inggris|jerman|korea|thailand|nepal|liberia|gaza|palestina|ukraina)\b/i.test(title);
+  if (isForeignPolitics && (primarySlug === 'politik' || fallbackSlug === 'dunia')) {
+    primarySlug = 'dunia';
+    extraSet.delete('pemerintahan');
+    if (/\b(?:capres|pemilu|politik|partai|parlemen|presiden|demo|koalisi)\b/i.test(title)) {
+      extraSet.add('politik');
+    }
+  }
+
+  if (primarySlug === 'hukum-kriminal') {
+    if (CRIMINAL_SUB_RE.test(combined)) extraSet.add('kriminal');
+    if (LAW_SUB_RE.test(combined) || !extraSet.has('kriminal')) extraSet.add('hukum');
+  }
+  if (primarySlug === 'politik') {
+    extraSet.add('pemerintahan');
+  }
+  if (primarySlug === 'kriminal' || primarySlug === 'hukum') {
+    extraSet.add('hukum-kriminal');
+  }
+  extraSet.delete(primarySlug);
+
+  return {
+    primarySlug,
+    extraSlugs: Array.from(extraSet),
+  };
+}
 
 function isPrivateOrReservedIp(ip: string): boolean {
   const clean = ip.replace(/^\[|\]$/g, '').toLowerCase();
@@ -654,7 +881,7 @@ function cleanScrapedParagraphs(containerHtml: string): string {
     const plain = stripTagsPlain(blk);
     if (!plain || plain.length < 18) continue;
     if (NOISE_LINE_RE.test(plain)) continue;
-    if (/^baca\s+juga\b/i.test(plain) && plain.length < 140) continue;
+    if (/^(?:baca\s+juga|baca\s+pula|simak\s+juga|lihat\s+juga)\b/i.test(plain)) continue;
     if (/^\[Gambas:/i.test(plain)) continue;
     kept.push(blk);
   }

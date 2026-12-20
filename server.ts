@@ -9,6 +9,7 @@ import { simpleTextToCleanHtml } from './src/lib/articleFormat.ts';
 import {
   DEFAULT_AUTO_SCRAPER_PRESET_IDS,
   SCRAPER_PRESETS,
+  classifyArticleCategory,
   fetchRssFeed,
   sanitizePublicHttpUrl,
   scrapeArticleUrl,
@@ -21,6 +22,26 @@ const __dirname = path.dirname(__filename);
 
 const DATA_DIR = path.join(__dirname, 'data');
 const DB_FILE = path.join(DATA_DIR, 'bergulir-db.json');
+const READER_UPLOADS_DIR = path.resolve(DATA_DIR, 'uploads', 'reader-works');
+const MAX_READER_IMAGE_BYTES = 4 * 1024 * 1024;
+const READER_UPLOAD_FILENAME_RE = /^rw-\d+-[a-f0-9]{12}\.(jpg|png|webp|gif)$/;
+const READER_UPLOAD_URL_PREFIX = '/api/uploads/reader-works/';
+
+const SULTENG_REGION_CATEGORIES = [
+  { name: 'Kota Palu', slug: 'kota-palu', description: 'Berita terkini Kota Palu, ibu kota Provinsi Sulawesi Tengah.' },
+  { name: 'Banggai', slug: 'banggai', description: 'Kabar pembangunan, pemerintahan, dan masyarakat Kabupaten Banggai.' },
+  { name: 'Banggai Kepulauan', slug: 'banggai-kepulauan', description: 'Informasi dan peristiwa terbaru dari Kabupaten Banggai Kepulauan.' },
+  { name: 'Banggai Laut', slug: 'banggai-laut', description: 'Liputan daerah dan kemasyarakatan Kabupaten Banggai Laut.' },
+  { name: 'Buol', slug: 'buol', description: 'Berita pemerintahan, sosial, dan ekonomi Kabupaten Buol.' },
+  { name: 'Donggala', slug: 'donggala', description: 'Kabar terbaru pesisir, pariwisata, dan publik Kabupaten Donggala.' },
+  { name: 'Morowali', slug: 'morowali', description: 'Berita industri, ekonomi, dan dinamika masyarakat Kabupaten Morowali.' },
+  { name: 'Morowali Utara', slug: 'morowali-utara', description: 'Informasi terkini pemerintahan dan warga Kabupaten Morowali Utara.' },
+  { name: 'Parigi Moutong', slug: 'parigi-moutong', description: 'Liputan berita terbaru dari Kabupaten Parigi Moutong.' },
+  { name: 'Poso', slug: 'poso', description: 'Kabar terbaru, budaya, dan pemerintahan Kabupaten Poso.' },
+  { name: 'Sigi', slug: 'sigi', description: 'Berita pertanian, sosial, dan pemerintahan Kabupaten Sigi.' },
+  { name: 'Tojo Una-Una', slug: 'tojo-una-una', description: 'Berita utama, pemerintahan, dan warga Kabupaten Tojo Una-Una (Ampana).' },
+  { name: 'Tolitoli', slug: 'tolitoli', description: 'Informasi dan liputan masyarakat terbaru dari Kabupaten Tolitoli.' },
+];
 
 interface TaxonomyItem {
   id: number;
@@ -239,6 +260,40 @@ interface TipRecord {
   createdAt: string;
 }
 
+type ReaderWorkCategory = 'Puisi' | 'Cerpen' | 'Esai & Opini' | 'Catatan Perjalanan' | 'Karya Lain';
+
+interface ReaderWorkRecord {
+  id: string;
+  slug: string;
+  title: string;
+  category: ReaderWorkCategory;
+  authorName: string;
+  authorCity?: string;
+  authorEmail?: string;
+  authorBio?: string;
+  content: string;
+  excerpt: string;
+  imageUrl?: string;
+  responsibilityAccepted: boolean;
+  status: 'published' | 'pending';
+  views: number;
+  likes: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+const VALID_READER_WORK_CATEGORIES: ReaderWorkCategory[] = [
+  'Puisi',
+  'Cerpen',
+  'Esai & Opini',
+  'Catatan Perjalanan',
+  'Karya Lain',
+];
+
+const readerWorkRateLimiter = new Map<string, number[]>();
+const READER_WORK_WINDOW_MS = 10 * 60 * 1000;
+const READER_WORK_MAX_PER_WINDOW = 5;
+
 interface ScraperAutoConfigRecord {
   enabled: boolean;
   intervalMinutes: number;
@@ -294,6 +349,7 @@ interface DatabaseSchema {
   adInquiries?: AdInquiryRecord[];
   polls: PollRecord[];
   tips?: TipRecord[];
+  readerWorks?: ReaderWorkRecord[];
   adminUsers?: AdminUserRecord[];
   auditLogs?: AuditLogRecord[];
 }
@@ -555,6 +611,7 @@ function loadDatabase(): DatabaseSchema {
   const raw = fs.readFileSync(DB_FILE, 'utf8');
   const parsed = JSON.parse(raw) as DatabaseSchema;
   if (!Array.isArray(parsed.tips)) parsed.tips = [];
+  if (!Array.isArray(parsed.readerWorks)) parsed.readerWorks = [];
   if (!Array.isArray(parsed.adInquiries)) parsed.adInquiries = [];
   if (!Array.isArray(parsed.ads)) parsed.ads = [];
   if (!Array.isArray(parsed.adminUsers)) parsed.adminUsers = [];
@@ -621,18 +678,30 @@ function loadDatabase(): DatabaseSchema {
   const normalizedPresetIds = Array.isArray(rawAuto?.presetIds)
     ? rawAuto.presetIds.filter((id) => typeof id === 'string' && VALID_PRESET_ID_SET.has(id))
     : [];
+  const upgradedPresetIds = normalizedPresetIds.slice();
+  const hasNewTopicPresets = upgradedPresetIds.some((id) =>
+    ['antara-olahraga', 'antara-otomotif', 'republika-pendidikan', 'antara-metro'].includes(id)
+  );
+  if (upgradedPresetIds.length === 0) {
+    upgradedPresetIds.push(...DEFAULT_AUTO_SCRAPER_PRESET_IDS);
+  } else if (!hasNewTopicPresets) {
+    for (const defId of DEFAULT_AUTO_SCRAPER_PRESET_IDS) {
+      if (!upgradedPresetIds.includes(defId)) upgradedPresetIds.push(defId);
+    }
+    schemaSeeded = true;
+  }
   const nextScraperAuto: ScraperAutoConfigRecord = {
     ...DEFAULT_SCRAPER_AUTO_CONFIG,
     ...(rawAuto || {}),
     intervalMinutes: Math.min(120, Math.max(5, Number(rawAuto?.intervalMinutes ?? DEFAULT_SCRAPER_AUTO_CONFIG.intervalMinutes) || 15)),
     maxPerFeedPerRun: Math.min(5, Math.max(1, Number(rawAuto?.maxPerFeedPerRun ?? DEFAULT_SCRAPER_AUTO_CONFIG.maxPerFeedPerRun) || 2)),
-    presetIds: normalizedPresetIds.length > 0 ? normalizedPresetIds : DEFAULT_AUTO_SCRAPER_PRESET_IDS.slice(),
+    presetIds: upgradedPresetIds,
     totalAutoImported: Number(rawAuto?.totalAutoImported || 0),
   };
   if (!rawAuto) schemaSeeded = true;
   parsed.meta.scraperAuto = nextScraperAuto;
 
-  // Ensure dedicated national/global categories exist for automatic curation
+  // Ensure dedicated national/global, core topic, and all 13 Sulawesi Tengah regional categories exist
   if (!Array.isArray(parsed.categories)) parsed.categories = [];
   const requiredCategories = [
     {
@@ -650,6 +719,57 @@ function loadDatabase(): DatabaseSchema {
       slug: 'teknologi',
       description: 'Inovasi teknologi, kecerdasan buatan, gawai, internet, dan transformasi digital.',
     },
+    {
+      name: 'Olahraga',
+      slug: 'olahraga',
+      description: 'Kabar olahraga nasional, internasional, sepak bola, dan prestasi atlet.',
+    },
+    {
+      name: 'Otomotif',
+      slug: 'otomotif',
+      description: 'Informasi mobil, sepeda motor, kendaraan listrik, dan tren industri otomotif.',
+    },
+    {
+      name: 'Pendidikan',
+      slug: 'pendidikan',
+      description: 'Berita sekolah, kampus, beasiswa, kurikulum, dan kebijakan pendidikan.',
+    },
+    {
+      name: 'Hukum & Kriminal',
+      slug: 'hukum-kriminal',
+      description: 'Peristiwa hukum, peradilan, kebijakan regulasi, dan keamanan masyarakat.',
+    },
+    {
+      name: 'Hukum',
+      slug: 'hukum',
+      description: 'Berita peradilan, regulasi, hak warga, dan proses penegakan hukum.',
+    },
+    {
+      name: 'Kriminal',
+      slug: 'kriminal',
+      description: 'Laporan peristiwa kriminalitas, penanganan kepolisian, dan keamanan publik.',
+    },
+    {
+      name: 'Politik',
+      slug: 'politik',
+      description: 'Dinamika politik nasional dan daerah, parlemen, partai, serta pemilu.',
+    },
+    {
+      name: 'Pemerintahan',
+      slug: 'pemerintahan',
+      description: 'Kebijakan publik, birokrasi, pelayanan warga, dan aparatur negara.',
+    },
+    {
+      name: 'Ekonomi & Wisata',
+      slug: 'ekonomi-wisata',
+      description: 'Kabar ekonomi, bisnis, perbankan, investasi, UMKM, dan pariwisata.',
+    },
+    {
+      name: 'Megapolitan',
+      slug: 'megapolitan',
+      description: 'Berita perkotaan, transportasi publik, dan dinamika wilayah metropolitan.',
+    },
+    ...SULTENG_REGION_CATEGORIES,
   ];
   for (const reqCat of requiredCategories) {
     if (!parsed.categories.some((c) => c.slug === reqCat.slug)) {
@@ -1480,6 +1600,7 @@ async function startServer() {
         totalSubscribers: db.subscribers.length,
         totalWords: db.posts.reduce((sum, p) => sum + (p.wordCount || 0), 0),
         totalAdInquiries: (db.adInquiries || []).length,
+        totalReaderWorks: (db.readerWorks || []).filter((w) => w.status === 'published').length,
       },
     });
   });
@@ -1570,7 +1691,7 @@ async function startServer() {
 
     const tagSlugs = new Set((article.tags || []).map((t) => t.slug));
     const related = db.posts
-      .filter((p) => p.id !== article.id && p.status === 'published')
+      .filter((p) => p.id !== article.id && p.status === 'published' && !p.sourceUrl && !p.sourceName)
       .map((p) => {
         let score = 0;
         if (p.categorySlug === article.categorySlug) score += 3;
@@ -2406,6 +2527,354 @@ async function startServer() {
     res.json({ deleted: true });
   });
 
+  // ===== KOLOM PEMBACA (PUISI, CERPEN, ESAI & KARYA LAIN) =====
+  const sanitizePlainMultiline = (raw: string, maxLen: number): string => {
+    return raw
+      .replace(/\r\n?/g, '\n')
+      .replace(/<script\b[^>]*>[\s\S]*?<\/script>/gi, '')
+      .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, '')
+      .replace(/<[^>]+>/g, '')
+      .split('\n')
+      .map((line) => line.replace(/[ \t]+$/g, ''))
+      .join('\n')
+      .replace(/\n{4,}/g, '\n\n\n')
+      .trim()
+      .slice(0, maxLen);
+  };
+
+  const saveReaderWorkImageDataUrl = (rawDataUrl: string): string => {
+    const match = /^data:(image\/(?:jpeg|png|webp|gif));base64,([A-Za-z0-9+/=\s]+)$/.exec(rawDataUrl.trim());
+    if (!match) {
+      throw new Error('Format foto tidak didukung. Gunakan JPG, PNG, WebP, atau GIF.');
+    }
+    const mime = match[1];
+    const base64Body = match[2].replace(/\s+/g, '');
+    if (base64Body.length > Math.ceil(MAX_READER_IMAGE_BYTES * 1.37)) {
+      throw new Error('Ukuran foto terlalu besar. Maksimal 4 MB.');
+    }
+    const buf = Buffer.from(base64Body, 'base64');
+    if (buf.length < 16 || buf.length > MAX_READER_IMAGE_BYTES) {
+      throw new Error('Ukuran foto tidak valid atau melebihi batas 4 MB.');
+    }
+
+    const isJpeg = buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+    const isPng =
+      buf.length >= 8 &&
+      buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+    const header6 = buf.subarray(0, 6).toString('ascii');
+    const isGif = header6 === 'GIF87a' || header6 === 'GIF89a';
+    const isWebp =
+      buf.length >= 12 &&
+      buf.subarray(0, 4).toString('ascii') === 'RIFF' &&
+      buf.subarray(8, 12).toString('ascii') === 'WEBP';
+
+    let ext: 'jpg' | 'png' | 'webp' | 'gif' | null = null;
+    if (mime === 'image/jpeg' && isJpeg) ext = 'jpg';
+    else if (mime === 'image/png' && isPng) ext = 'png';
+    else if (mime === 'image/webp' && isWebp) ext = 'webp';
+    else if (mime === 'image/gif' && isGif) ext = 'gif';
+
+    if (!ext) {
+      throw new Error('Isi berkas foto tidak sesuai dengan format gambar yang diizinkan.');
+    }
+
+    fs.mkdirSync(READER_UPLOADS_DIR, { recursive: true });
+    const filename = `rw-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${ext}`;
+    const destPath = path.resolve(READER_UPLOADS_DIR, filename);
+    if (!destPath.startsWith(READER_UPLOADS_DIR + path.sep)) {
+      throw new Error('Lokasi penyimpanan foto tidak valid.');
+    }
+    fs.writeFileSync(destPath, buf);
+    return `${READER_UPLOAD_URL_PREFIX}${filename}`;
+  };
+
+  const deleteReaderWorkImageFile = (imageUrl?: string) => {
+    if (!imageUrl || !imageUrl.startsWith(READER_UPLOAD_URL_PREFIX)) return;
+    const filename = imageUrl.slice(READER_UPLOAD_URL_PREFIX.length);
+    if (!READER_UPLOAD_FILENAME_RE.test(filename)) return;
+    const targetPath = path.resolve(READER_UPLOADS_DIR, filename);
+    if (!targetPath.startsWith(READER_UPLOADS_DIR + path.sep)) return;
+    try {
+      if (fs.existsSync(targetPath)) fs.unlinkSync(targetPath);
+    } catch {
+      // ignore cleanup error
+    }
+  };
+
+  const toPublicReaderWork = (w: ReaderWorkRecord) => ({
+    id: w.id,
+    slug: w.slug,
+    title: w.title,
+    category: w.category,
+    authorName: w.authorName,
+    authorCity: w.authorCity || '',
+    authorBio: w.authorBio || '',
+    content: w.content,
+    excerpt: w.excerpt,
+    imageUrl: w.imageUrl && w.imageUrl.startsWith(READER_UPLOAD_URL_PREFIX) ? w.imageUrl : '',
+    responsibilityAccepted: Boolean(w.responsibilityAccepted),
+    status: w.status,
+    views: w.views || 0,
+    likes: w.likes || 0,
+    createdAt: w.createdAt,
+    updatedAt: w.updatedAt,
+  });
+
+  app.get('/api/uploads/reader-works/:filename', (req, res) => {
+    const filename = String(req.params.filename || '');
+    if (!READER_UPLOAD_FILENAME_RE.test(filename)) {
+      res.status(400).end();
+      return;
+    }
+    const filePath = path.resolve(READER_UPLOADS_DIR, filename);
+    if (!filePath.startsWith(READER_UPLOADS_DIR + path.sep) || !fs.existsSync(filePath)) {
+      res.status(404).end();
+      return;
+    }
+    const mimeByExt: Record<string, string> = {
+      '.jpg': 'image/jpeg',
+      '.png': 'image/png',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+    };
+    const contentType = mimeByExt[path.extname(filename).toLowerCase()] || 'application/octet-stream';
+    res.setHeader('Content-Type', contentType);
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Content-Security-Policy', "default-src 'none'; sandbox");
+    res.setHeader('Cache-Control', 'public, max-age=604800, immutable');
+    res.sendFile(filePath);
+  });
+
+  app.get('/api/reader-works', (req, res) => {
+    const category = String(req.query.category || '').trim();
+    const q = String(req.query.q || '').trim().toLowerCase();
+    const sort = String(req.query.sort || 'newest').trim().toLowerCase();
+    const page = Math.max(1, Number(req.query.page) || 1);
+    const limit = Math.min(50, Math.max(1, Number(req.query.limit) || 12));
+
+    let items = (db.readerWorks || []).filter((w) => w.status === 'published');
+    if (category && category !== 'Semua' && category !== 'semua') {
+      items = items.filter((w) => w.category.toLowerCase() === category.toLowerCase());
+    }
+    if (q) {
+      items = items.filter(
+        (w) =>
+          w.title.toLowerCase().includes(q) ||
+          w.authorName.toLowerCase().includes(q) ||
+          (w.authorCity || '').toLowerCase().includes(q) ||
+          w.content.toLowerCase().includes(q)
+      );
+    }
+
+    if (sort === 'popular') {
+      items.sort((a, b) => (b.likes * 3 + b.views) - (a.likes * 3 + a.views));
+    } else {
+      items.sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    }
+
+    const total = items.length;
+    const totalPages = Math.max(1, Math.ceil(total / limit));
+    const safePage = Math.min(page, totalPages);
+    const slice = items.slice((safePage - 1) * limit, safePage * limit).map(toPublicReaderWork);
+
+    res.json({
+      items: slice,
+      total,
+      page: safePage,
+      limit,
+      totalPages,
+    });
+  });
+
+  app.get('/api/reader-works/admin', requireRole('super_admin', 'editor'), (_req, res) => {
+    const items = (db.readerWorks || [])
+      .slice()
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime());
+    res.json(items);
+  });
+
+  app.get('/api/reader-works/:slugOrId', (req, res) => {
+    const key = String(req.params.slugOrId || '').trim();
+    const work = (db.readerWorks || []).find((w) => w.slug === key || w.id === key);
+    if (!work) {
+      res.status(404).json({ error: 'Karya pembaca tidak ditemukan.' });
+      return;
+    }
+    const sess = getSessionFromRequest(req);
+    if (work.status !== 'published' && (!sess || !['super_admin', 'editor'].includes(sess.role))) {
+      res.status(404).json({ error: 'Karya pembaca tidak ditemukan.' });
+      return;
+    }
+    res.json(toPublicReaderWork(work));
+  });
+
+  app.post('/api/reader-works', (req, res) => {
+    const ip = getClientIp(req);
+    const now = Date.now();
+    const recent = (readerWorkRateLimiter.get(ip) || []).filter((ts) => now - ts < READER_WORK_WINDOW_MS);
+    if (recent.length >= READER_WORK_MAX_PER_WINDOW) {
+      res.status(429).json({
+        error: 'Terlalu banyak pengiriman karya dalam waktu singkat. Silakan coba lagi beberapa menit lagi.',
+      });
+      return;
+    }
+
+    const title = stripTags(String(req.body?.title || '')).trim().slice(0, 160);
+    const rawCat = String(req.body?.category || 'Puisi').trim() as ReaderWorkCategory;
+    const category: ReaderWorkCategory = VALID_READER_WORK_CATEGORIES.includes(rawCat) ? rawCat : 'Karya Lain';
+    const authorName = stripTags(String(req.body?.authorName || '')).trim().slice(0, 80);
+    const authorCity = stripTags(String(req.body?.authorCity || '')).trim().slice(0, 80);
+    const authorEmail = String(req.body?.authorEmail || '').trim().slice(0, 120);
+    const authorBio = stripTags(String(req.body?.authorBio || '')).trim().slice(0, 240);
+    const content = sanitizePlainMultiline(String(req.body?.content || ''), 25000);
+    const responsibilityAccepted = req.body?.responsibilityAccepted === true;
+
+    if (!responsibilityAccepted) {
+      res.status(400).json({
+        error: 'Anda wajib menyetujui pernyataan tanggung jawab penuh atas karya yang dikirimkan.',
+      });
+      return;
+    }
+    if (title.length < 3) {
+      res.status(400).json({ error: 'Judul karya minimal 3 karakter.' });
+      return;
+    }
+    if (authorName.length < 2) {
+      res.status(400).json({ error: 'Nama penulis atau nama pena minimal 2 karakter.' });
+      return;
+    }
+    if (authorEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(authorEmail)) {
+      res.status(400).json({ error: 'Format email penulis tidak valid.' });
+      return;
+    }
+    if (content.length < 20) {
+      res.status(400).json({ error: 'Isi naskah karya minimal 20 karakter.' });
+      return;
+    }
+
+    if (!Array.isArray(db.readerWorks)) db.readerWorks = [];
+    const baseSlug = makeSlug(title);
+    let slug = baseSlug;
+    let suffix = 2;
+    while (db.readerWorks.some((w) => w.slug === slug)) {
+      slug = `${baseSlug}-${suffix++}`;
+    }
+
+    const excerptSource = content.replace(/\n{2,}/g, ' / ').replace(/\n/g, ' ').trim();
+    const excerpt =
+      category === 'Puisi'
+        ? content.split('\n').slice(0, 4).join('\n').slice(0, 200)
+        : excerptSource.length > 200
+          ? `${excerptSource.slice(0, 197).trim()}…`
+          : excerptSource;
+
+    let savedImageUrl = '';
+    const rawImageDataUrl = typeof req.body?.imageDataUrl === 'string' ? req.body.imageDataUrl.trim() : '';
+    if (rawImageDataUrl) {
+      try {
+        savedImageUrl = saveReaderWorkImageDataUrl(rawImageDataUrl);
+      } catch (err) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Foto gagal diproses.',
+        });
+        return;
+      }
+    }
+
+    const nowIso = new Date().toISOString();
+    const work: ReaderWorkRecord = {
+      id: `rw-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      slug,
+      title,
+      category,
+      authorName,
+      authorCity,
+      authorEmail,
+      authorBio,
+      content,
+      excerpt,
+      imageUrl: savedImageUrl || undefined,
+      responsibilityAccepted: true,
+      status: 'published',
+      views: 0,
+      likes: 0,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    recent.push(now);
+    readerWorkRateLimiter.set(ip, recent);
+
+    try {
+      db.readerWorks.unshift(work);
+      saveDatabase(db);
+    } catch (err) {
+      deleteReaderWorkImageFile(savedImageUrl);
+      throw err;
+    }
+    res.status(201).json(toPublicReaderWork(work));
+  });
+
+  app.post('/api/reader-works/:id/view', (req, res) => {
+    const work = (db.readerWorks || []).find((w) => w.id === req.params.id && w.status === 'published');
+    if (!work) {
+      res.status(404).json({ error: 'Karya pembaca tidak ditemukan.' });
+      return;
+    }
+    work.views = (work.views || 0) + 1;
+    saveDatabase(db);
+    res.json({ views: work.views });
+  });
+
+  app.post('/api/reader-works/:id/like', (req, res) => {
+    const work = (db.readerWorks || []).find((w) => w.id === req.params.id && w.status === 'published');
+    if (!work) {
+      res.status(404).json({ error: 'Karya pembaca tidak ditemukan.' });
+      return;
+    }
+    work.likes = (work.likes || 0) + 1;
+    saveDatabase(db);
+    res.json({ likes: work.likes });
+  });
+
+  app.patch('/api/reader-works/:id', requireRole('super_admin', 'editor'), (req, res) => {
+    const actor = getActor(req);
+    const work = (db.readerWorks || []).find((w) => w.id === req.params.id);
+    if (!work) {
+      res.status(404).json({ error: 'Karya pembaca tidak ditemukan.' });
+      return;
+    }
+    const nextStatus = req.body?.status === 'pending' ? 'pending' : 'published';
+    work.status = nextStatus;
+    work.updatedAt = new Date().toISOString();
+    appendAudit('MODERATE_READER_WORK', actor.username, actor.role, {
+      target: work.id,
+      detail: `${nextStatus === 'published' ? 'Menayangkan' : 'Menyembunyikan'} karya "${work.title}"`,
+      ip: getClientIp(req),
+    });
+    saveDatabase(db);
+    res.json(work);
+  });
+
+  app.delete('/api/reader-works/:id', requireRole('super_admin', 'editor'), (req, res) => {
+    const actor = getActor(req);
+    if (!Array.isArray(db.readerWorks)) db.readerWorks = [];
+    const target = db.readerWorks.find((w) => w.id === req.params.id);
+    if (!target) {
+      res.status(404).json({ error: 'Karya pembaca tidak ditemukan.' });
+      return;
+    }
+    db.readerWorks = db.readerWorks.filter((w) => w.id !== req.params.id);
+    deleteReaderWorkImageFile(target.imageUrl);
+    appendAudit('DELETE_READER_WORK', actor.username, actor.role, {
+      target: target.id,
+      detail: `Menghapus karya pembaca "${target.title}" oleh ${target.authorName}`,
+      ip: getClientIp(req),
+    });
+    saveDatabase(db);
+    res.json({ deleted: true });
+  });
+
   app.get('/api/analytics', requireAuth, (_req, res) => {
     const published = db.posts.filter((p) => p.status === 'published');
     const totalWords = db.posts.reduce((s, p) => s + (p.wordCount || 0), 0);
@@ -2562,11 +3031,40 @@ async function startServer() {
 
     const rawContent = String(body.content || body.plainContent || body.excerpt || '').trim();
     const content = sanitizeServerHtml(simpleTextToCleanHtml(rawContent || title));
-    const categoryName = stripTags(String(body.category || 'Nasional')).trim().slice(0, 60) || 'Nasional';
-    const categorySlug = makeSlug(categoryName);
-    const foundCat = db.categories.find((c) => c.slug === categorySlug);
-    const finalCatName = foundCat?.name || categoryName;
-    const finalCatSlug = foundCat?.slug || categorySlug;
+    const requestedCatRaw = stripTags(String(body.category || '')).trim().slice(0, 60);
+    const requestedSlug = requestedCatRaw ? makeSlug(requestedCatRaw) : 'auto';
+    const rawExcerptForClass = stripTags(String(body.excerpt || '')).trim().slice(0, 260);
+    const classification = classifyArticleCategory({
+      title,
+      excerpt: rawExcerptForClass,
+      content,
+      sourceUrl,
+      defaultCategorySlug: requestedSlug === 'auto' ? 'nasional' : requestedSlug,
+    });
+    const isGenericRequest =
+      !requestedCatRaw ||
+      requestedSlug === 'auto' ||
+      requestedSlug === 'nasional' ||
+      requestedSlug === 'berita';
+    const resolvedPrimarySlug = isGenericRequest ? classification.primarySlug : requestedSlug;
+    const foundCat =
+      db.categories.find((c) => c.slug === resolvedPrimarySlug) ||
+      db.categories.find((c) => c.slug === requestedSlug);
+    const finalCatName = foundCat?.name || requestedCatRaw || 'Nasional';
+    const finalCatSlug = foundCat?.slug || resolvedPrimarySlug || 'nasional';
+
+    const assignedCategories: Array<{ id: number; name: string; slug: string }> = [
+      foundCat
+        ? { id: foundCat.id, name: foundCat.name, slug: foundCat.slug }
+        : { id: Date.now(), name: finalCatName, slug: finalCatSlug },
+    ];
+    for (const extraSlug of classification.extraSlugs) {
+      if (extraSlug === finalCatSlug) continue;
+      const extraCat = db.categories.find((c) => c.slug === extraSlug);
+      if (extraCat && !assignedCategories.some((c) => c.slug === extraCat.slug)) {
+        assignedCategories.push({ id: extraCat.id, name: extraCat.name, slug: extraCat.slug });
+      }
+    }
 
     let slug = makeSlug(title);
     if (db.posts.some((p) => p.slug === slug)) {
@@ -2576,13 +3074,23 @@ async function startServer() {
     const sourceName = stripTags(String(body.sourceName || 'Media Nasional')).trim().slice(0, 80) || 'Media Nasional';
     const safeFeaturedImage = sanitizePublicHttpUrl(body.featuredImage);
     const excerpt =
-      stripTags(String(body.excerpt || '')).trim().slice(0, 260) ||
+      rawExcerptForClass ||
       `${stripTags(content).slice(0, 200)}…`;
     const now = new Date().toISOString();
     const parsedDate = body.publishedAt ? new Date(String(body.publishedAt)) : null;
     const articleDate = parsedDate && !Number.isNaN(parsedDate.getTime()) ? parsedDate.toISOString() : now;
     const status: 'published' | 'draft' = body.status === 'published' ? 'published' : 'draft';
     const actor = getActor(req);
+
+    const tagMap = new Map<string, { id: number; name: string; slug: string }>();
+    let tagSeq = Date.now() + 1;
+    for (const c of assignedCategories) {
+      if (!tagMap.has(c.slug)) tagMap.set(c.slug, { id: tagSeq++, name: c.name, slug: c.slug });
+    }
+    const sourceSlug = makeSlug(sourceName);
+    if (sourceSlug && !tagMap.has(sourceSlug)) {
+      tagMap.set(sourceSlug, { id: tagSeq++, name: sourceName, slug: sourceSlug });
+    }
 
     const newPost: ArticleRecord = {
       id: `node-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
@@ -2601,15 +3109,8 @@ async function startServer() {
       photoCredit: safeFeaturedImage ? sourceName : '',
       category: finalCatName,
       categorySlug: finalCatSlug,
-      categories: [
-        foundCat
-          ? { id: foundCat.id, name: foundCat.name, slug: foundCat.slug }
-          : { id: Date.now(), name: finalCatName, slug: finalCatSlug },
-      ],
-      tags: [
-        { id: Date.now() + 1, name: finalCatName, slug: finalCatSlug },
-        { id: Date.now() + 2, name: sourceName, slug: makeSlug(sourceName) },
-      ],
+      categories: assignedCategories,
+      tags: Array.from(tagMap.values()),
       featuredImage: safeFeaturedImage,
       imageCaption: title.slice(0, 180),
       imageFrame: body.imageFrame !== undefined ? Boolean(body.imageFrame) : true,
@@ -2697,7 +3198,7 @@ async function startServer() {
         db.posts.map((p) => p.title.trim().toLowerCase())
       );
 
-      const maxTotalPerCycle = 16;
+      const maxTotalPerCycle = 28;
 
       for (const preset of activePresets) {
         if (importedArticles.length >= maxTotalPerCycle) break;
@@ -2711,9 +3212,6 @@ async function startServer() {
         }
 
         let importedFromFeed = 0;
-        const matchedCat = db.categories.find((c) => c.slug === preset.defaultCategorySlug);
-        const targetCatName = matchedCat?.name || preset.topic || 'Nasional';
-        const targetCatSlug = matchedCat?.slug || preset.defaultCategorySlug || 'nasional';
 
         for (const item of feed.items) {
           if (importedFromFeed >= cfg.maxPerFeedPerRun || importedArticles.length >= maxTotalPerCycle) break;
@@ -2782,6 +3280,42 @@ async function startServer() {
           const status: 'published' | 'draft' = cfg.autoPublish ? 'published' : 'draft';
           const sourceName = stripTags(extracted.sourceName || preset.sourceName).trim().slice(0, 80) || preset.sourceName;
 
+          const classification = classifyArticleCategory({
+            title: finalTitle,
+            excerpt,
+            content,
+            sourceUrl: finalSourceUrl,
+            defaultCategorySlug: preset.defaultCategorySlug,
+          });
+          const matchedCat =
+            db.categories.find((c) => c.slug === classification.primarySlug) ||
+            db.categories.find((c) => c.slug === preset.defaultCategorySlug);
+          const targetCatName = matchedCat?.name || preset.topic || 'Nasional';
+          const targetCatSlug = matchedCat?.slug || classification.primarySlug || preset.defaultCategorySlug || 'nasional';
+
+          const assignedCategories: Array<{ id: number; name: string; slug: string }> = [
+            matchedCat
+              ? { id: matchedCat.id, name: matchedCat.name, slug: matchedCat.slug }
+              : { id: Date.now(), name: targetCatName, slug: targetCatSlug },
+          ];
+          for (const extraSlug of classification.extraSlugs) {
+            if (extraSlug === targetCatSlug) continue;
+            const extraCat = db.categories.find((c) => c.slug === extraSlug);
+            if (extraCat && !assignedCategories.some((c) => c.slug === extraCat.slug)) {
+              assignedCategories.push({ id: extraCat.id, name: extraCat.name, slug: extraCat.slug });
+            }
+          }
+
+          const tagMap = new Map<string, { id: number; name: string; slug: string }>();
+          let tagSeq = Date.now() + 1;
+          for (const c of assignedCategories) {
+            if (!tagMap.has(c.slug)) tagMap.set(c.slug, { id: tagSeq++, name: c.name, slug: c.slug });
+          }
+          const sourceSlug = makeSlug(sourceName);
+          if (sourceSlug && !tagMap.has(sourceSlug)) {
+            tagMap.set(sourceSlug, { id: tagSeq++, name: sourceName, slug: sourceSlug });
+          }
+
           const newPost: ArticleRecord = {
             id: `node-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
             slug,
@@ -2799,15 +3333,8 @@ async function startServer() {
             photoCredit: safeImage ? sourceName : '',
             category: targetCatName,
             categorySlug: targetCatSlug,
-            categories: [
-              matchedCat
-                ? { id: matchedCat.id, name: matchedCat.name, slug: matchedCat.slug }
-                : { id: Date.now(), name: targetCatName, slug: targetCatSlug },
-            ],
-            tags: [
-              { id: Date.now() + 1, name: targetCatName, slug: targetCatSlug },
-              { id: Date.now() + 2, name: sourceName, slug: makeSlug(sourceName) },
-            ],
+            categories: assignedCategories,
+            tags: Array.from(tagMap.values()),
             featuredImage: safeImage,
             imageCaption: finalTitle.slice(0, 180),
             imageFrame: cfg.autoFrame,
@@ -3097,7 +3624,7 @@ async function startServer() {
 
       db.posts.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
 
-      db.categories = catList
+      const wpCats = catList
         .filter((c) => c.slug !== 'uncategorized')
         .map((c) => ({
           id: c.id,
@@ -3106,6 +3633,17 @@ async function startServer() {
           count: c.count || 0,
           description: c.description || `Kumpulan berita dan laporan terkini rubrik ${c.name} di Bergulir.com.`,
         }));
+      const wpCatSlugs = new Set(wpCats.map((c) => c.slug));
+      const preservedLocalCats = db.categories.filter(
+        (c) => c.slug !== 'uncategorized' && !wpCatSlugs.has(c.slug)
+      );
+      db.categories = [...wpCats, ...preservedLocalCats];
+      for (const regionCat of SULTENG_REGION_CATEGORIES) {
+        if (!db.categories.some((c) => c.slug === regionCat.slug)) {
+          const nextId = db.categories.reduce((m, c) => Math.max(m, Number(c.id || 0)), 112) + 1;
+          db.categories.push({ id: nextId, ...regionCat, count: 0 });
+        }
+      }
 
       db.tags = tagList.map((t) => ({ id: t.id, name: t.name, slug: t.slug, count: t.count || 0 }));
 
@@ -3440,6 +3978,7 @@ Allow: /
 Disallow: /api/export/
 Disallow: /api/ad-inquiries
 Disallow: /api/tips
+Disallow: /api/reader-works/admin
 Disallow: /api/newsletter
 
 User-agent: Googlebot-News

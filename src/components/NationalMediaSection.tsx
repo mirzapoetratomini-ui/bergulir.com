@@ -13,9 +13,13 @@ interface NationalMediaSectionProps {
 const TABS: Array<{ id: string; label: string; categoryParam?: string; curatedOnly?: boolean }> = [
   { id: 'semua', label: 'Semua Kurasi', curatedOnly: true },
   { id: 'nasional', label: 'Nasional', categoryParam: 'nasional' },
-  { id: 'dunia', label: 'Dunia', categoryParam: 'dunia' },
+  { id: 'olahraga', label: 'Olahraga', categoryParam: 'olahraga' },
+  { id: 'otomotif', label: 'Otomotif', categoryParam: 'otomotif' },
+  { id: 'pendidikan', label: 'Pendidikan', categoryParam: 'pendidikan' },
+  { id: 'ekonomi', label: 'Ekonomi', categoryParam: 'ekonomi-wisata' },
+  { id: 'politik-hukum', label: 'Politik & Hukum', categoryParam: 'politik,hukum-kriminal,pemerintahan' },
   { id: 'teknologi', label: 'Teknologi', categoryParam: 'teknologi' },
-  { id: 'politik-hukum', label: 'Politik & Hukum', categoryParam: 'pemerintahan,hukum-kriminal' },
+  { id: 'dunia', label: 'Dunia', categoryParam: 'dunia' },
 ];
 
 export function NationalMediaSection({
@@ -112,7 +116,7 @@ export function NationalMediaSection({
         </div>
 
         {/* Category Filter Tabs */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-1">
+        <div className="flex items-center gap-2 overflow-x-auto pb-1 no-scrollbar">
           {TABS.map((tab) => {
             const active = activeTab === tab.id;
             return (

@@ -15,6 +15,9 @@ import type {
   Poll,
   PostsResponse,
   ReaderComment,
+  ReaderWork,
+  ReaderWorkCategory,
+  ReaderWorksResponse,
   ScrapedArticleResult,
   ScrapedFeedItem,
   ScraperAutoConfig,
@@ -259,6 +262,67 @@ export const api = {
 
   deleteTip: (id: string) =>
     requestJson<{ deleted: boolean }>(`/api/tips/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+
+  getReaderWorks: (params?: {
+    category?: string;
+    q?: string;
+    sort?: 'newest' | 'popular';
+    page?: number;
+    limit?: number;
+  }) => {
+    const sp = new URLSearchParams();
+    if (params) {
+      Object.entries(params).forEach(([k, v]) => {
+        if (v !== undefined && v !== null && String(v).trim() !== '') {
+          sp.set(k, String(v));
+        }
+      });
+    }
+    const qs = sp.toString();
+    return requestJson<ReaderWorksResponse>(`/api/reader-works${qs ? `?${qs}` : ''}`);
+  },
+
+  getReaderWork: (slugOrId: string) =>
+    requestJson<ReaderWork>(`/api/reader-works/${encodeURIComponent(slugOrId)}`),
+
+  submitReaderWork: (payload: {
+    title: string;
+    category: ReaderWorkCategory;
+    authorName: string;
+    authorCity?: string;
+    authorEmail?: string;
+    authorBio?: string;
+    content: string;
+    imageDataUrl?: string;
+    responsibilityAccepted: boolean;
+  }) =>
+    requestJson<ReaderWork>('/api/reader-works', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  recordReaderWorkView: (id: string) =>
+    requestJson<{ views: number }>(`/api/reader-works/${encodeURIComponent(id)}/view`, {
+      method: 'POST',
+    }),
+
+  likeReaderWork: (id: string) =>
+    requestJson<{ likes: number }>(`/api/reader-works/${encodeURIComponent(id)}/like`, {
+      method: 'POST',
+    }),
+
+  getAllReaderWorksAdmin: () => requestJson<ReaderWork[]>('/api/reader-works/admin'),
+
+  updateReaderWorkStatus: (id: string, status: 'published' | 'pending') =>
+    requestJson<ReaderWork>(`/api/reader-works/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    }),
+
+  deleteReaderWork: (id: string) =>
+    requestJson<{ deleted: boolean }>(`/api/reader-works/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
 

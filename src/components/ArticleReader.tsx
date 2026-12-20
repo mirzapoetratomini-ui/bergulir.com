@@ -27,7 +27,7 @@ import {
 import type { AdNetworkSettings, AdSlot, Article, ReaderComment, ShareSettings } from '../types';
 import { api } from '../lib/api';
 import { formatIndonesianDate, formatNumber, formatRelativeTime, stripHtml } from '../lib/format';
-import { simpleTextToCleanHtml } from '../lib/articleFormat';
+import { isInternalBergulirUrl, simpleTextToCleanHtml } from '../lib/articleFormat';
 import { buildSocialShareUrls, getArticleShareUrl } from '../lib/shareBroadcast';
 import { EditorialImage } from './EditorialImage';
 import { AudioReaderBar } from './AudioReaderBar';
@@ -62,7 +62,8 @@ function ReadAlsoBox({
   onOpenArticle: (slug: string) => void;
   className?: string;
 }) {
-  if (!items.length) return null;
+  const safeItems = items.filter((item) => !item.sourceUrl && !item.sourceName && Boolean(item.slug));
+  if (!safeItems.length) return null;
   return (
     <aside
       aria-label="Baca Juga"
@@ -73,7 +74,7 @@ function ReadAlsoBox({
         <span>Baca Juga</span>
       </p>
       <ul className="space-y-2">
-        {items.map((item) => (
+        {safeItems.map((item) => (
           <li key={item.id} className="flex items-start gap-2">
             <span
               className="mt-2 w-1.5 h-1.5 rounded-full bg-[#0284C7] dark:bg-sky-400 shrink-0"
@@ -349,9 +350,16 @@ export function ArticleReader({
       return { before: sanitizedHtml, after: '', insertedMid: false };
     }
     const doc = new DOMParser().parseFromString(sanitizedHtml, 'text/html');
+    // Remove any inline "Baca Juga" block pointing outside Bergulir.com
+    for (const block of Array.from(doc.querySelectorAll('blockquote.baca-juga'))) {
+      const links = Array.from(block.querySelectorAll('a[href]'));
+      if (links.some((a) => !isInternalBergulirUrl(a.getAttribute('href') || ''))) {
+        block.remove();
+      }
+    }
     const nodes = Array.from(doc.body.children);
     if (nodes.length < 4) {
-      return { before: sanitizedHtml, after: '', insertedMid: false };
+      return { before: doc.body.innerHTML, after: '', insertedMid: false };
     }
     let splitIdx = Math.max(2, Math.floor(nodes.length / 2));
     // Avoid placing "Baca Juga" immediately after a heading
@@ -375,14 +383,22 @@ export function ArticleReader({
     return { before, after, insertedMid: Boolean(before && after) };
   }, [sanitizedHtml]);
 
-  const topReadAlso = useMemo(() => related.slice(0, 2), [related]);
-  const midReadAlso = useMemo(
-    () => (related.length >= 4 ? related.slice(2, 4) : related.slice(1, 3)),
+  const internalRelated = useMemo(
+    () => related.filter((item) => !item.sourceUrl && !item.sourceName && Boolean(item.slug)),
     [related]
   );
+
+  const topReadAlso = useMemo(() => internalRelated.slice(0, 2), [internalRelated]);
+  const midReadAlso = useMemo(
+    () => (internalRelated.length >= 4 ? internalRelated.slice(2, 4) : internalRelated.slice(1, 3)),
+    [internalRelated]
+  );
   const bottomReadAlso = useMemo(
-    () => (related.length >= 6 ? related.slice(4, 6) : related.slice(Math.max(0, related.length - 2))),
-    [related]
+    () =>
+      internalRelated.length >= 6
+        ? internalRelated.slice(4, 6)
+        : internalRelated.slice(Math.max(0, internalRelated.length - 2)),
+    [internalRelated]
   );
 
   const isLocked = Boolean(article?.isPremium && paywallEnabled && !isMember);
@@ -970,7 +986,7 @@ export function ArticleReader({
               </div>
             </div>
 
-            {related.length > 0 && (
+            {internalRelated.length > 0 && (
               <section className="mt-10 rounded-xl border border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#14171D] overflow-hidden no-print">
                 <div className="h-[3px] w-full bergulir-brand-rule" />
                 <div className="p-5 sm:p-6">
@@ -979,15 +995,15 @@ export function ArticleReader({
                   </p>
                   <button
                     type="button"
-                    onClick={() => onOpenArticle(related[0].slug)}
+                    onClick={() => onOpenArticle(internalRelated[0].slug)}
                     className="w-full text-left group grid grid-cols-1 sm:grid-cols-12 gap-5 items-center cursor-pointer"
                   >
                     <div className="sm:col-span-5">
                       <EditorialImage
-                        src={related[0].featuredImage}
-                        alt={related[0].title}
-                        category={related[0].category}
-                        showFrame={Boolean(related[0].imageFrame)}
+                        src={internalRelated[0].featuredImage}
+                        alt={internalRelated[0].title}
+                        category={internalRelated[0].category}
+                        showFrame={Boolean(internalRelated[0].imageFrame)}
                         frameSize="md"
                         className="aspect-[16/9] w-full rounded-md"
                         imgClassName="group-hover:scale-105"
@@ -995,15 +1011,15 @@ export function ArticleReader({
                     </div>
                     <div className="sm:col-span-7 space-y-2">
                       <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
-                        <span className="font-semibold text-[#0284C7] dark:text-sky-400">{related[0].category}</span>
+                        <span className="font-semibold text-[#0284C7] dark:text-sky-400">{internalRelated[0].category}</span>
                         <span className="mx-1.5" aria-hidden="true">·</span>
-                        <span className="tabular-nums">{related[0].readTimeMinutes} menit baca</span>
+                        <span className="tabular-nums">{internalRelated[0].readTimeMinutes} menit baca</span>
                       </p>
                       <h3 className="text-lg sm:text-xl font-bold leading-snug text-[#111318] dark:text-white group-hover:text-[#0284C7] dark:group-hover:text-sky-400 transition-colors">
-                        {related[0].title}
+                        {internalRelated[0].title}
                       </h3>
                       <p className="text-sm text-neutral-600 dark:text-neutral-400 line-clamp-2">
-                        {related[0].excerpt}
+                        {internalRelated[0].excerpt}
                       </p>
                       <span className="inline-flex items-center gap-1.5 pt-1 text-xs font-bold text-[#0284C7] dark:text-sky-400">
                         <span>Baca Artikel</span>
@@ -1092,7 +1108,7 @@ export function ArticleReader({
                     Berita Terkait
                   </h3>
                   <div className="divide-y divide-slate-200 dark:divide-slate-800">
-                    {related.map((item) => (
+                    {internalRelated.map((item) => (
                       <button
                         key={item.id}
                         type="button"

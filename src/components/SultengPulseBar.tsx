@@ -52,15 +52,15 @@ export function SultengPulseBar({ onFilterRegion }: SultengPulseBarProps) {
 
   return (
     <div className="border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-[#0E1015]">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-        <div className="flex items-center justify-between gap-4 py-2 text-xs">
-          <div className="flex items-center gap-4 overflow-x-auto min-w-0">
-            <span className="inline-flex items-center gap-1.5 font-semibold text-[#111318] dark:text-white whitespace-nowrap shrink-0">
+      <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8">
+        <div className="flex items-center justify-between gap-3 py-1.5 md:py-2 text-xs">
+          <div className="flex items-center gap-3 overflow-x-auto min-w-0 no-scrollbar">
+            <span className="inline-flex items-center gap-1 font-semibold text-[#111318] dark:text-white whitespace-nowrap shrink-0">
               <MapPin className="w-3.5 h-3.5 text-[#0284C7]" />
-              <span>Sulawesi Tengah</span>
+              <span>Sulteng</span>
             </span>
             <span className="hidden sm:inline text-neutral-300 dark:text-neutral-700" aria-hidden="true">|</span>
-            <div className="flex items-center gap-3 overflow-x-auto">
+            <div className="flex items-center gap-3 overflow-x-auto no-scrollbar">
               {cities.map((city) => (
                 <button
                   key={city.id}
@@ -107,9 +107,16 @@ export function SultengPulseBar({ onFilterRegion }: SultengPulseBarProps) {
               <button
                 key={city.id}
                 type="button"
-                onClick={() =>
-                  onFilterRegion(city.id === 'ampana' ? 'tojo-una-una' : 'sulteng-raya')
-                }
+                onClick={() => {
+                  const regionSlugMap: Record<string, string> = {
+                    ampana: 'tojo-una-una',
+                    palu: 'kota-palu',
+                    poso: 'poso',
+                    luwuk: 'banggai',
+                    morowali: 'morowali',
+                  };
+                  onFilterRegion(regionSlugMap[city.id] || 'sulteng-raya');
+                }}
                 className={`p-3.5 rounded-lg border text-left transition-colors cursor-pointer ${
                   city.id === selectedId
                     ? 'border-[#0284C7] bg-sky-50/50 dark:bg-sky-950/20'
